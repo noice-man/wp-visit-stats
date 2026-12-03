@@ -66,7 +66,7 @@ function synthetic($kind,$i,$scale){
     $at=gmdate('Y-m-d H:i:s',strtotime($day.' UTC')+($s*157+$i%300)%86400);
     $row=array('event_uid'=>hash('sha256',$kind.':'.$i),'created_at'=>$at,'local_day'=>$day,'visitor_hash'=>hash('sha256','visitor:'.$v),'session_hash'=>hash('sha256','session:'.$s),'visitor_key'=>hash('sha256','portable-visitor:'.$v),'session_key'=>hash('sha256','portable-session:'.$s),'post_id'=>$tool+1,'path'=>'/tool-'.$tool.'/');
     if($kind==='events'){
-        $row+=array('ref_domain'=>$s%5===0?'':($s%3===0?'yandex.ru':($s%7===0?'google.com':'ref-'.$s%69.'.test')),'utm_source'=>'','utm_medium'=>'','utm_campaign'=>'','device'=>array('desktop','mobile','tablet')[$s%3],'browser'=>array('Chrome','Safari','Firefox','Edge','Yandex','Opera','Other')[$s%7]);
+        $row+=array('ref_domain'=>$s%5===0?'':($s%3===0?'yandex.ru':($s%7===0?'google.com':'ref-'.($s%69).'.test')),'utm_source'=>'','utm_medium'=>'','utm_campaign'=>'','device'=>array('desktop','mobile','tablet')[$s%3],'browser'=>array('Chrome','Safari','Firefox','Edge','Yandex','Opera','Other')[$s%7]);
     }else{
         $phase=array('start','succes','download','error')[intdiv($i,$sessions)%4];
         $row+=array('goal_name'=>'tool_'.$tool.'_'.$phase,'counter_id'=>123,'source'=>'metrika');
