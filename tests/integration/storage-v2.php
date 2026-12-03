@@ -184,7 +184,8 @@ $sum=$prepared->summary('2026-12-03','2026-12-03');
 check((int)$sum['views']===0&&(int)$sum['visitors']===0&&(int)$sum['sessions']===0,'empty day exact summary');
 // Distinct source dictionary tuples may differ only by campaign, which is not
 // a dimension in the first-touch report. Preserve collation merging, too.
-sql("UPDATE wp_wpvs_events SET ref_domain='EXAMPLE.TEST',utm_campaign='second' WHERE id=6");
+sql("UPDATE wp_wpvs_events SET ref_domain='source.example.net' WHERE id=5");
+sql("UPDATE wp_wpvs_events SET ref_domain='SOURCE.EXAMPLE.NET',utm_campaign='second' WHERE id=6");
 foreach(array_keys(WPVS_Storage_Rollups::schema()) as $suffix){sql('DROP TABLE wp_wpvs_v2_'.$suffix);}
 foreach(array_keys(WPVS_Storage_V2::schema()) as $suffix){sql('DROP TABLE wp_wpvs_v2_'.$suffix);}
 unset($GLOBALS['options'][WPVS_Storage_V2::STATE],$GLOBALS['options'][WPVS_Storage_Rollups::OPTION]);
@@ -193,9 +194,9 @@ foreach(array('events','goals') as $kind){do{$part=WPVS_Storage_V2::copy($kind,1
 WPVS_Storage_Rollups::build_range($allFrom,$allTo,7);
 $traffic=(new WPVS_Storage_Reports(true,true))->traffic($allFrom,$allTo);
 check(WPVS_Storage_Reports::canonical($traffic)===WPVS_Storage_Reports::canonical((new WPVS_Storage_Reports(false))->traffic($allFrom,$allTo)),'numeric source aggregation preserves collation groups');
-check($traffic['channels']['referral']['sources']['example.test']===2,'campaign variants merge without losing sessions');
+check($traffic['channels']['referral']['sources']['source.example.net']===2,'campaign variants merge without losing sessions');
 // Restore original fixture for subsequent online tests; they recreate v2 tables.
-sql("UPDATE wp_wpvs_events SET ref_domain='example.test',utm_campaign='' WHERE id=6");
+sql("UPDATE wp_wpvs_events SET ref_domain='example.test',utm_campaign='' WHERE id IN (5,6)");
 check(count(WPVS_Storage_V2::status()['rollup_sizes'])===5,'rollup storage measured');
 echo "OK: atomic daily rebuild, partial fallback, empty day coverage, rollup equivalence and size diagnostics\n";
 
