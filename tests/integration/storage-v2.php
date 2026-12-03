@@ -250,3 +250,49 @@ check(!WPVS_Storage_Rollups::ready('2026-12-04','2026-12-04'),'aborted snapshot 
 sql("UPDATE wp_wpvs_events SET ref_domain='example.test' WHERE id=1");
 check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_change_queue")===0,'no writes after abort');
 echo "OK: online trigger journal, rollback, interleaved DML, high-water catchup, dirty dates, report parity, retry and abort\n";
+
+// Direct compact writer on fresh lab tables. Legacy source remains unchanged.
+require dirname(__DIR__,2).'/includes/class-wpvs-storage-writer.php';
+$expected=WPVS_Storage_Writer::digest(array('5','/tool/'));
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_pages WHERE digest=UNHEX('{$expected}')")===1,'PHP and migration SQL digest compatible');
+foreach(array_keys(WPVS_Storage_Rollups::schema()) as $suffix){sql('DROP TABLE wp_wpvs_v2_'.$suffix);}
+foreach(array_keys(WPVS_Storage_V2::schema()) as $suffix){sql('DROP TABLE wp_wpvs_v2_'.$suffix);}
+sql('DROP TABLE wp_wpvs_v2_dirty_days');sql('DROP TABLE wp_wpvs_v2_change_queue');
+unset($GLOBALS['options'][WPVS_Storage_V2::STATE],$GLOBALS['options'][WPVS_Storage_Rollups::OPTION],$GLOBALS['options'][WPVS_Storage_Online::OPTION]);
+WPVS_Storage_Writer::init();
+$legacyCounts=array();
+foreach(array('events','goals') as $kind){$legacyCounts[$kind]=(int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_'.$kind);}
+$row=array('event_uid'=>hash('sha256','direct-1'),'created_at'=>'2026-12-01 10:00:00','local_day'=>'2026-12-01','visitor_hash'=>str_repeat('a',64),'session_hash'=>str_repeat('b',64),'visitor_key'=>null,'session_key'=>'','post_id'=>5,'path'=>'/Тест/','ref_domain'=>'yandex.ru','utm_source'=>'','utm_medium'=>'','utm_campaign'=>'','device'=>'desktop','browser'=>'Яндекс Браузер');
+check(WPVS_Storage_Writer::insert('events',$row)===1,'direct view');
+check(WPVS_Storage_Writer::insert('events',array_replace($row,array('path'=>'/changed/')))===0,'duplicate preserves first');
+$goal=array_intersect_key($row,array_flip(array('event_uid','created_at','local_day','visitor_hash','session_hash','visitor_key','session_key','post_id','path')));
+$goal=array_merge($goal,array('goal_name'=>'tool_start','counter_id'=>123,'source'=>'metrika'));
+check(WPVS_Storage_Writer::insert('goals',$goal)===1,'direct goal independent uid namespace');
+check(WPVS_Storage_Writer::insert('goals',$goal)===0,'duplicate goal');
+$out=WPVS_Storage_Writer::export_batch('events','0',1)[0];unset($out['id']);
+check(WPVS_Storage_Reports::canonical($out)===WPVS_Storage_Reports::canonical($row),'view roundtrip NULL, empty, Unicode');
+$out=WPVS_Storage_Writer::export_batch('goals','0',1)[0];unset($out['id']);
+check(WPVS_Storage_Reports::canonical($out)===WPVS_Storage_Reports::canonical($goal),'goal roundtrip');
+$live=array_replace($row,array('event_uid'=>hash('sha256','direct-2'),'created_at'=>'2026-12-02 11:00:00','local_day'=>'2026-12-02','visitor_key'=>str_repeat('c',64),'session_key'=>str_repeat('d',64)));
+check(WPVS_Storage_Writer::insert('events',$live,true)===1,'live direct write');
+check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_identity_links')===2,'legacy jobs queued');
+check(WPVS_Storage_Writer::export_batch('events')[0]['visitor_key']===null,'no legacy fact rewrite in live request');
+$total=0;for($i=0;$i<12;$i++){$job=WPVS_Storage_Writer::link_batch(1);check($job['updated']<=1,'bounded link batch');$total+=$job['updated'];if(!$job['pending'])break;}
+check($total===4&&!$job['pending'],'both identity types linked across both tables');
+foreach(array('events','goals') as $kind){$out=WPVS_Storage_Writer::export_batch($kind)[0];check($out['visitor_key']===$live['visitor_key']&&$out['session_key']===$live['session_key'],'linked identity');}
+check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_pages')===1,'page dictionary reused');
+check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_dirty_days')===2,'dirty dates tracked');
+$reader=new WPVS_Storage_Reports(true);
+$summary=$reader->summary('2026-12-01','2026-12-02');
+check((int)$summary['views']===2&&(int)$summary['visitors']===1&&(int)$summary['sessions']===1,'exact distinct after linking');
+$before=(int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_pages');
+sql("CREATE TRIGGER test_direct_failure BEFORE INSERT ON wp_wpvs_v2_events FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='forced failure'");
+$failed=false;try{WPVS_Storage_Writer::insert('events',array_replace($live,array('event_uid'=>hash('sha256','direct-fail'),'path'=>'/new/')));}catch(RuntimeException $e){$failed=true;}
+check($failed,'forced failure');check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_pages')===$before,'dictionary rollback');
+sql('DROP TRIGGER test_direct_failure');
+$failed=false;try{WPVS_Storage_Writer::insert('events',array_replace($live,array('event_uid'=>'bad')));}catch(InvalidArgumentException $e){$failed=true;}
+check($failed,'malformed uid rejected');
+check(WPVS_Storage_Writer::cleanup('events','2026-12-02',1)===1,'bounded cleanup');
+check(count(WPVS_Storage_Writer::export_batch('events'))===1,'cleanup reflected in transfer');
+foreach(array('events','goals') as $kind){check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_'.$kind)===$legacyCounts[$kind],'legacy untouched');}
+echo "OK: direct compact write, migration digest parity, deduplication, transfer roundtrip, deferred bounded identity linking, atomic rollback, retention\n";
