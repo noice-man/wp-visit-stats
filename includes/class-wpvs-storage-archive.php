@@ -216,6 +216,53 @@ final class WPVS_Storage_Archive {
         } finally {gzclose($h);}
         return array('inserted'=>$inserted,'duplicates'=>$duplicates,'sha256'=>$verified['sha256']);
     }
+    /** Quiescent, explicitly requested GC. Scans a bounded dictionary-ID range;
+     * reference checks may scan facts lacking a leading FK index. Never run on live data. */
+    public static function gc($name,$cursor='0',$limit=100,$delete=false,$writers_stopped=false) {
+        self::stopped($writers_stopped);
+        if (class_exists('WPVS_Storage_Cutover')&&WPVS_Storage_Cutover::phase()!=='legacy') {throw new RuntimeException('GC unavailable while cutover/rollback history is retained');}
+        if (get_option(WPVS_Storage_Online::OPTION,false)!==false) {throw new RuntimeException('GC requires standalone direct lab');}
+        $refs=array(
+            'visitors'=>array('events'=>'visitor_id','goals'=>'visitor_id'),
+            'sessions'=>array('events'=>'session_id','goals'=>'session_id'),
+            'pages'=>array('events'=>'page_id','goals'=>'page_id'),
+            'sources'=>array('events'=>'source_id','day_sources'=>'source_id'),
+            'agents'=>array('events'=>'agent_id','day_agents'=>'agent_id'),
+            'names'=>array('goals'=>'name_id','day_goals'=>'name_id')
+        );
+        if (!isset($refs[$name])||!preg_match('/^(0|[1-9][0-9]{0,19})$/D',(string)$cursor)) {throw new InvalidArgumentException('Invalid dictionary or cursor');}
+        global $wpdb;$p=$wpdb->prefix.'wpvs_v2_';$table=$p.$name;
+        $limit=max(1,min(1000,(int)$limit));
+        if (self::rows("SELECT 1 FROM {$p}identity_links LIMIT 1")) {throw new RuntimeException('Drain identity links before GC');}
+        $rollups=get_option(WPVS_Storage_Rollups::OPTION,false);
+        if ($rollups!==false&&$rollups!==WPVS_Storage_Rollups::VERSION) {throw new RuntimeException('Unknown rollup version');}
+        // Discover rollup tables even if option initialization failed midway.
+        $existing=array_column(self::rows('SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME LIKE %s',array($wpdb->esc_like($p).'%')),'TABLE_NAME');
+        if ($rollups!==false) {
+            foreach(array_keys(WPVS_Storage_Rollups::schema()) as $n) {if (!in_array($p.$n,$existing,true)) {throw new RuntimeException('Missing rollup table');}}
+        }
+        if ($wpdb->query('START TRANSACTION')===false) {throw new RuntimeException('Cannot start GC transaction');}
+        try {
+            $ids=array_map('strval',array_column(self::rows("SELECT id FROM {$table} WHERE id>CAST(%s AS UNSIGNED) ORDER BY id LIMIT {$limit} FOR UPDATE",array((string)$cursor)),'id'));
+            $orphans=$ids;
+            if ($ids) {
+                foreach($ids as $id) {if (!preg_match('/^[1-9][0-9]{0,19}$/D',$id)) {throw new RuntimeException('Invalid dictionary ID');}}
+                $list=implode(',',$ids);$used=array();
+                foreach($refs[$name] as $n=>$fk) {
+                    if (strpos($n,'day_')===0&&!in_array($p.$n,$existing,true)) {continue;}
+                    foreach(self::rows("SELECT DISTINCT {$fk} id FROM {$p}{$n} WHERE {$fk} IN ({$list})") as $row) {$used[(string)$row['id']]=true;}
+                }
+                $orphans=array_values(array_filter($ids,function($id)use($used){return !isset($used[$id]);}));
+            }
+            $removed=0;
+            if ($delete&&$orphans) {
+                $removed=$wpdb->query("DELETE FROM {$table} WHERE id IN (".implode(',',$orphans).')');
+                if ($removed===false||$removed!==count($orphans)) {throw new RuntimeException('Dictionary delete mismatch');}
+            }
+            if ($wpdb->query('COMMIT')===false) {throw new RuntimeException('GC commit failed');}
+            return array('dictionary'=>$name,'cursor'=>$ids?end($ids):(string)$cursor,'scanned'=>count($ids),'orphans'=>count($orphans),'removed'=>$removed,'done'=>count($ids)<$limit,'dry_run'=>!$delete);
+        } catch(Throwable $e) {$wpdb->query('ROLLBACK');throw $e;}
+    }
     public static function register_cli() {
         if (!defined('WP_CLI')||!WP_CLI) {return;}
         WP_CLI::add_command('wpvs archive-lab',function($args,$assoc){
@@ -228,7 +275,8 @@ final class WPVS_Storage_Archive {
                     case 'create':$r=self::create($assoc['day']??'',$assoc['dir']??'',$stop);break;
                     case 'verify':$r=self::verify($assoc['file']??'',!empty($assoc['against-source']),$stop);break;
                     case 'restore':$r=self::restore($assoc['file']??'',$stop);break;
-                    default:throw new RuntimeException('Use policy, set-policy, create, verify, restore.');
+                    case 'gc':$r=self::gc($assoc['dictionary']??'',(string)($assoc['cursor']??'0'),(int)($assoc['limit']??100),!empty($assoc['delete']),$stop);break;
+                    default:throw new RuntimeException('Use policy, set-policy, create, verify, restore, gc.');
                 }
                 WP_CLI::log(wp_json_encode($r,JSON_PRETTY_PRINT));
             } catch(Throwable $e) {WP_CLI::error($e->getMessage());}

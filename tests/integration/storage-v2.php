@@ -539,3 +539,27 @@ try{
     check($empty['counts']===array('events'=>0,'goals'=>0),'empty day archive');
 }finally{foreach(glob($dir.'/*') as $file){unlink($file);}rmdir($dir);}
 echo "OK: archive retention policy, private gzip, checksum, complete source comparison, restore, conflict rejection and empty day\n";
+
+
+// GC preserves references in both raw facts and prepared rollups.
+$hash=str_repeat('f',64);$d=WPVS_Storage_Writer::digest(array(hex2bin($hash),null));
+sql("INSERT INTO wp_wpvs_v2_visitors (digest,hash,portable) VALUES (UNHEX('{$d}'),UNHEX('{$hash}'),NULL)");
+$orphan=(string)$wpdb->get_var("SELECT id FROM wp_wpvs_v2_visitors WHERE digest=UNHEX('{$d}')");
+$before=(int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_events');
+$dry=WPVS_Storage_Archive::gc('visitors','0',1000,false,true);
+check($dry['orphans']>=1&&$dry['removed']===0&&$dry['dry_run'],'GC dry run only');
+$failed=false;try{WPVS_Storage_Archive::gc('visitors','0',1000,true,false);}catch(RuntimeException $e){$failed=true;}
+check($failed,'GC requires quiescence confirmation');
+$gc=WPVS_Storage_Archive::gc('visitors','0',1000,true,true);
+check($gc['removed']===$dry['orphans']&&$gc['removed']>=1,'GC removes orphan candidates');
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_visitors WHERE id={$orphan}")===0,'orphan removed');
+check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_events')===$before,'GC leaves facts unchanged');
+check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_events e LEFT JOIN wp_wpvs_v2_visitors v ON v.id=e.visitor_id WHERE v.id IS NULL')===0,'view references preserved');
+check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_goals e LEFT JOIN wp_wpvs_v2_visitors v ON v.id=e.visitor_id WHERE v.id IS NULL')===0,'goal references preserved');
+$label='rollup_only';$digest=WPVS_Storage_Writer::digest(array($label));
+sql("INSERT INTO wp_wpvs_v2_names (digest,goal_name) VALUES (UNHEX('{$digest}'),'{$label}')");
+$id=(string)$wpdb->get_var("SELECT id FROM wp_wpvs_v2_names WHERE digest=UNHEX('{$digest}')");
+sql("INSERT INTO wp_wpvs_v2_day_goals VALUES ('2026-11-30',{$id},123)");
+WPVS_Storage_Archive::gc('names','0',1000,true,true);
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_names WHERE id={$id}")===1,'rollup-only dictionary reference preserved');
+echo "OK: bounded dictionary garbage collection, dry run and raw/rollup reference protection\n";
