@@ -177,3 +177,53 @@ foreach(array(array($allFrom,$allTo),array('2026-12-02','2026-12-02'),array('202
 }
 check(count(WPVS_Storage_V2::status()['rollup_sizes'])===5,'rollup storage measured');
 echo "OK: atomic daily rebuild, partial fallback, empty day coverage, rollup equivalence and size diagnostics\n";
+
+// Online shadow: separate clean v2 state, keep mixed legacy history.
+foreach(array_keys(WPVS_Storage_Rollups::schema()) as $suffix){sql('DROP TABLE wp_wpvs_v2_'.$suffix);}
+foreach(array_keys(WPVS_Storage_V2::schema()) as $suffix){sql('DROP TABLE wp_wpvs_v2_'.$suffix);}
+unset($GLOBALS['options'][WPVS_Storage_V2::STATE],$GLOBALS['options'][WPVS_Storage_Rollups::OPTION]);
+require dirname(__DIR__,2).'/includes/class-wpvs-storage-online.php';
+$state=WPVS_Storage_Online::init();
+check($state['tables']['events']['max_id']==='7','online high water');
+check(WPVS_Storage_Online::backfill('events',2)['cursor']==='2','bounded backfill');
+check(WPVS_Storage_Online::backfill('goals',2)['cursor']==='2','bounded goals backfill');
+// Interleave writes before, during and after backfill.
+sql("UPDATE wp_wpvs_events SET ref_domain='bing.com',local_day='2026-12-04' WHERE id=1");
+sql("UPDATE wp_wpvs_goals SET goal_name='tool_error',counter_id=444 WHERE id=2");
+sql("DELETE FROM wp_wpvs_events WHERE id=2");
+sql("DELETE FROM wp_wpvs_goals WHERE id=3");
+sql("UPDATE wp_wpvs_goals SET id=17 WHERE id=7");
+sql("INSERT INTO wp_wpvs_events SELECT 8,REPEAT('8',64),created_at,local_day,visitor_hash,visitor_key,session_hash,session_key,post_id,path,ref_domain,utm_source,utm_medium,utm_campaign,device,browser FROM wp_wpvs_events WHERE id=3");
+sql("START TRANSACTION");
+sql("UPDATE wp_wpvs_events SET path='/rolled-back/' WHERE id=4");
+sql("ROLLBACK");
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_change_queue WHERE kind='events' AND row_id=4")===0,'journal follows source rollback');
+foreach(array('events','goals') as $kind){
+    do{$part=WPVS_Storage_Online::backfill($kind,2);}while(!$part['done']);
+    $state=WPVS_Storage_Online::status();
+    check($state['tables'][$kind]['pending']>0,'backfill does not acknowledge journal');
+    do{$part=WPVS_Storage_Online::drain($kind,2);}while($part['pending']>0);
+    check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_'.$kind)===(int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_'.$kind),'online counts');
+}
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_goals WHERE id=17")===1,'new primary key captured');
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_goals WHERE id IN (3,7)")===0,'removed ids gone');
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_events WHERE id=8")===1,'insert above high water captured');
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_dirty_days WHERE local_day IN ('2026-12-01','2026-12-04')")===2,'old and new dates dirty');
+$old=new WPVS_Storage_Reports(false);$new=new WPVS_Storage_Reports(true);
+foreach(array('summary','daily','pages','goals','traffic','recent') as $method){
+    check(WPVS_Storage_Reports::canonical($old->$method('2026-12-01','2026-12-04'))===WPVS_Storage_Reports::canonical($new->$method('2026-12-01','2026-12-04')),'online parity '.$method);
+}
+check(WPVS_Storage_Reports::canonical($old->virtual($rule,'2026-12-01','2026-12-04'))===WPVS_Storage_Reports::canonical($new->virtual($rule,'2026-12-01','2026-12-04')),'online virtual parity');
+// Failure rolls back shadow replacement and journal acknowledgment.
+sql("UPDATE wp_wpvs_goals SET visitor_hash='bad' WHERE id=2");
+$before=$wpdb->get_var("SELECT visitor_id FROM wp_wpvs_v2_goals WHERE id=2");
+$failed=false;try{WPVS_Storage_Online::drain('goals',10);}catch(RuntimeException $e){$failed=true;}
+check($failed,'invalid source row stops worker');
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_change_queue WHERE kind='goals' AND row_id=2")===1,'failed batch remains queued');
+check($wpdb->get_var("SELECT visitor_id FROM wp_wpvs_v2_goals WHERE id=2")===$before,'failed batch shadow intact');
+sql("UPDATE wp_wpvs_goals SET visitor_hash=REPEAT('b',64) WHERE id=2");
+check(WPVS_Storage_Online::drain('goals',10)['pending']===0,'retry succeeds after correction');
+check(WPVS_Storage_Online::abort_capture()['phase']==='aborted','capture abort');
+sql("UPDATE wp_wpvs_events SET ref_domain='example.test' WHERE id=1");
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_change_queue")===0,'no writes after abort');
+echo "OK: online trigger journal, rollback, interleaved DML, high-water catchup, dirty dates, report parity, retry and abort\n";
