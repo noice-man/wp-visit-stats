@@ -68,7 +68,7 @@ function synthetic($kind,$i,$scale){
     if($kind==='events'){
         $row+=array('ref_domain'=>$s%5===0?'':($s%3===0?'yandex.ru':($s%7===0?'google.com':'ref-'.$s%69.'.test')),'utm_source'=>'','utm_medium'=>'','utm_campaign'=>'','device'=>array('desktop','mobile','tablet')[$s%3],'browser'=>array('Chrome','Safari','Firefox','Edge','Yandex','Opera','Other')[$s%7]);
     }else{
-        $phase=array('start','succes','download','error')[(int)(($i/$sessions)%4)];
+        $phase=array('start','succes','download','error')[intdiv($i,$sessions)%4];
         $row+=array('goal_name'=>'tool_'.$tool.'_'.$phase,'counter_id'=>123,'source'=>'metrika');
     }
     return $row;
@@ -94,7 +94,7 @@ if($file){
     // Use locally extracted NDJSON; never print identifiers, paths or source records.
     $h=fopen($file,'rb');check(is_resource($h),'source readable');
     $header=json_decode(fgets($h),true,32,JSON_THROW_ON_ERROR);
-    check(($header['format']??'')==='wp-visit-stats-transfer','transfer format');
+    check(($header['format']??'')==='wp-visit-stats-ndjson'&&($header['schema']??0)===1,'transfer format');
     $pending=array('events'=>array(),'goals'=>array());
     while(($line=fgets($h))!==false){
         $rec=json_decode($line,true,32,JSON_THROW_ON_ERROR);
