@@ -104,8 +104,8 @@ final class WPVS_Storage_V2 {
     /** Fail closed on noncanonical hex rather than silently dropping bytes. */
     private static function assert_hashes($source,$range) {
         $checks=array();
-        foreach(array('visitor_hash','session_hash') as $col) {$checks[]="(r.{$col} IS NULL OR BINARY r.{$col} NOT REGEXP '^[0-9a-f]{64}$')";}
-        foreach(array('event_uid','visitor_key','session_key') as $col) {$checks[]="(r.{$col} IS NOT NULL AND r.{$col}<>'' AND BINARY r.{$col} NOT REGEXP '^[0-9a-f]{64}$')";}
+        foreach(array('visitor_hash','session_hash') as $col) {$checks[]="(r.{$col} IS NULL OR CAST(r.{$col} AS CHAR CHARACTER SET ascii) COLLATE ascii_bin NOT REGEXP '^[0-9a-f]{64}$')";}
+        foreach(array('event_uid','visitor_key','session_key') as $col) {$checks[]="(r.{$col} IS NOT NULL AND r.{$col}<>'' AND CAST(r.{$col} AS CHAR CHARACTER SET ascii) COLLATE ascii_bin NOT REGEXP '^[0-9a-f]{64}$')";}
         if ((int)self::scalar("SELECT COUNT(*) FROM {$source} r WHERE {$range} AND (".implode(' OR ',$checks).")")!==0) {throw new RuntimeException('Noncanonical hash in batch; migration stopped without changing source.');}
     }
     private static function joins($kind,$by_digest=true) {
