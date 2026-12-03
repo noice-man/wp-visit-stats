@@ -1,0 +1,104 @@
+name: WordPress storage acceptance
+on:
+  push:
+    branches: [feature/storage-v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wordpress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['mysql:8.4', 'mariadb:10.11']
+    services:
+      db:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: wpvs-test
+          MYSQL_DATABASE: wpvs
+          MYSQL_ROOT_HOST: '%'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -pwpvs-test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: mysqli, zip, curl, mbstring
+          coverage: none
+      - name: Install isolated WordPress and production baseline
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location https://github.com/wp-cli/wp-cli/releases/download/v2.12.0/wp-cli-2.12.0.phar -o "$RUNNER_TEMP/wp"
+          chmod +x "$RUNNER_TEMP/wp"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP:$PATH"
+          root="$RUNNER_TEMP/wpvs-wordpress"
+          mkdir -p "$root"
+          wp --path="$root" core download --version=6.8.3 --locale=en_US
+          wp --path="$root" config create --dbname=wpvs --dbuser=root --dbpass=wpvs-test --dbhost=127.0.0.1:3306 --skip-check
+          wp --path="$root" config set DISABLE_WP_CRON true --raw
+          wp --path="$root" config set WP_DEBUG true --raw
+          wp --path="$root" config set WP_DEBUG_DISPLAY false --raw
+          wp --path="$root" config set WP_DEBUG_LOG true --raw
+          mkdir -p "$root/wp-content/mu-plugins" "$root/wp-content/plugins/wp-visit-stats"
+          cp tests/wordpress/disable-external.php "$root/wp-content/mu-plugins/wpvs-ci.php"
+          wp --path="$root" core install --url=http://127.0.0.1:8098 --title=WPVS-CI --admin_user=wpvsadmin --admin_password='isolated-test-password' --admin_email=wpvs@example.test --skip-email
+          git archive cce52afc942c8150289378547abe538163acd5b5 | tar -x -C "$root/wp-content/plugins/wp-visit-stats"
+          wp --path="$root" plugin activate wp-visit-stats
+          echo "WPVS_ROOT=$root" >> "$GITHUB_ENV"
+      - name: Baseline HTTP tracking
+        run: |
+          set -euo pipefail
+          php -S 127.0.0.1:8098 -t "$WPVS_ROOT" > "$RUNNER_TEMP/wpvs-http.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          python3 tests/wordpress/http-acceptance.py baseline
+          wp --path="$WPVS_ROOT" eval-file tests/wordpress/acceptance.php baseline
+      - name: Replace plugin code and migrate using actual wpdb
+        run: |
+          set -euo pipefail
+          dest="$WPVS_ROOT/wp-content/plugins/wp-visit-stats"
+          rm -rf "$dest"
+          mkdir -p "$dest"
+          git archive HEAD | tar -x -C "$dest"
+          wp --path="$WPVS_ROOT" config set WPVS_STORAGE_LAB_ADMIN true --raw
+          wp --path="$WPVS_ROOT" config set WPVS_STORAGE_LAB_CUTOVER true --raw
+          wp --path="$WPVS_ROOT" config set WPVS_STORAGE_LAB_CRON true --raw
+          wp --path="$WPVS_ROOT" eval-file tests/wordpress/acceptance.php migrate
+      - name: Compact HTTP endpoints, dashboard and downloads
+        run: |
+          set -euo pipefail
+          php -S 127.0.0.1:8098 -t "$WPVS_ROOT" > "$RUNNER_TEMP/wpvs-http.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          python3 tests/wordpress/http-acceptance.py compact
+          wp --path="$WPVS_ROOT" eval-file tests/wordpress/acceptance.php compact
+          wp --path="$WPVS_ROOT" cron event run wpvs_v2_lab_tick
+          wp --path="$WPVS_ROOT" eval-file tests/wordpress/acceptance.php rollback
+      - name: Verify HTTP writes after rollback
+        run: |
+          set -euo pipefail
+          php -S 127.0.0.1:8098 -t "$WPVS_ROOT" > "$RUNNER_TEMP/wpvs-http.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          python3 tests/wordpress/http-acceptance.py rollback
+          wp --path="$WPVS_ROOT" eval-file tests/wordpress/acceptance.php final
+      - name: Check PHP diagnostics
+        if: always()
+        run: |
+          if [ -f "$WPVS_ROOT/wp-content/debug.log" ]; then
+            tail -100 "$WPVS_ROOT/wp-content/debug.log"
+            if grep -E 'PHP (Fatal error|Parse error|Warning)|WordPress database error' "$WPVS_ROOT/wp-content/debug.log"; then exit 1; fi
+          fi
+          if [ -f "$RUNNER_TEMP/wpvs-http.log" ]; then tail -30 "$RUNNER_TEMP/wpvs-http.log"; fi
