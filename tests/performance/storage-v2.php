@@ -86,6 +86,42 @@ function bytes($tables){
     return $out;
 }
 function mib($sizes){return round((array_sum(array_column($sizes,'data_bytes'))+array_sum(array_column($sizes,'index_bytes')))/1048576,2);}
+// Optional alternative profile, only on the newly created disposable schema.
+// Do not alter live installations; narrow only dictionary IDs and references.
+$profile=getenv('WPVS_BENCH_PROFILE')?:'baseline';
+check(in_array($profile,array('baseline','narrow'),true),'unknown benchmark schema profile');
+function narrow_schema(){
+    global $wpdb;
+    check(strpos((string)$wpdb->get_var('SELECT @@SESSION.sql_mode'),'STRICT_')!==false,'strict SQL mode required for narrowed IDs');
+    foreach(array('visitors','sessions','pages','sources','agents','names') as $name){
+        $table='wp_wpvs_v2_'.$name;
+        check((int)$wpdb->get_var("SELECT COUNT(*) FROM {$table}")===0,'narrow only empty dictionaries');
+        sql("ALTER TABLE {$table} MODIFY id INT UNSIGNED NOT NULL AUTO_INCREMENT");
+        if(in_array($name,array('visitors','sessions'),true)){
+            // Lookup remains indexed by full legacy hash; portable remains in data.
+            sql("ALTER TABLE {$table} DROP INDEX hash_portable, ADD KEY hash_portable (hash)");
+        }
+    }
+    foreach(array('events'=>array('visitor_id','session_id','page_id','source_id','agent_id'),'goals'=>array('visitor_id','session_id','page_id','name_id')) as $name=>$cols){
+        $table='wp_wpvs_v2_'.$name;
+        check((int)$wpdb->get_var("SELECT COUNT(*) FROM {$table}")===0,'narrow only empty facts');
+        $mods=array_map(fn($col)=>"MODIFY {$col} INT UNSIGNED NOT NULL",$cols);
+        sql("ALTER TABLE {$table} ".implode(',',$mods));
+    }
+}
+function index_sizes($tables){
+    global $wpdb;
+    $page=(int)$wpdb->get_var('SELECT @@innodb_page_size');
+    $out=array();
+    // InnoDB persistent stats: allocated index pages, including PRIMARY.
+    // These are estimates, not measured filesystem bytes.
+    foreach($tables as $t){
+        $rows=$wpdb->get_results($wpdb->prepare("SELECT index_name,stat_value FROM mysql.innodb_index_stats WHERE database_name=DATABASE() AND table_name=%s AND stat_name='size' ORDER BY index_name",$t),ARRAY_A);
+        check(!$wpdb->last_error&&is_array($rows),'index size metadata');
+        foreach($rows as $r){$out[$t][$r['index_name']]=(int)$r['stat_value']*$page;}
+    }
+    return $out;
+}
 $scale=(float)(getenv('WPVS_BENCH_SCALE')?:'1');check($scale>0&&$scale<=2,'scale 0..2');
 $file=getenv('WPVS_BENCH_NDJSON')?:'';
 $mode=$file?'private-export':'synthetic';
@@ -117,6 +153,7 @@ if($file){
 $load=round(microtime(true)-$start,2);echo "Loaded ".json_encode($counts)." in {$load}s\n";
 $legacy=bytes(array('wp_wpvs_events','wp_wpvs_goals'));
 $start=microtime(true);WPVS_Storage_V2::init();
+if($profile==='narrow'){narrow_schema();}
 foreach(array_keys($counts) as $kind){
     do{$part=WPVS_Storage_V2::copy($kind,10000);}while(!$part['done']);
     echo "Copied {$kind}\n";
@@ -133,9 +170,14 @@ $range=$wpdb->get_row('SELECT MIN(local_day) first_day,MAX(local_day) last_day F
 $from=$range['first_day'];$to=$range['last_day'];check($from&&$to,'nonempty period');
 $span=(new DateTimeImmutable($from))->diff(new DateTimeImmutable($to))->days;check($span<=730,'benchmark range exceeds 731 days');
 $start=microtime(true);$next=$from;
+WPVS_Storage_Rollups::install();
+if($profile==='narrow'){
+    foreach(array('day_goals'=>'name_id','day_sources'=>'source_id','day_agents'=>'agent_id') as $name=>$key){sql("ALTER TABLE wp_wpvs_v2_{$name} MODIFY {$key} INT UNSIGNED NOT NULL");}
+}
 do{$r=WPVS_Storage_Rollups::build_range($next,$to,31);$next=$r['next_from'];}while(!$r['done']);
 $roll=round(microtime(true)-$start,2);
 $rollups=bytes(array_map(function($k){return 'wp_wpvs_v2_'.$k;},array_keys(WPVS_Storage_Rollups::schema())));
+$indexSizes=index_sizes(array_keys(array_merge($legacy,$compact,$rollups)));
 $rules=array();
 foreach(array('start','succes','download') as $name){$rules[$name]=array('name'=>$name,'logic'=>'all','conditions'=>array(array('op'=>'contains','value'=>$name)),'source'=>'','counter_id'=>'','path'=>'');}
 $funnel=array('name'=>'Lab funnel','steps'=>array_keys($rules),'metric'=>'hits','pinned'=>1);
@@ -178,7 +220,7 @@ foreach(array('events','goals') as $kind){
     }
 }
 foreach($write as &$k){foreach($k as &$v){$v=metric($v);}unset($v);}unset($k);
-$result=array('dataset'=>$mode,'counts'=>$counts,'engine'=>$wpdb->get_var('SELECT VERSION()'),'buffer_pool_bytes'=>(int)$wpdb->get_var('SELECT @@innodb_buffer_pool_size'),'from'=>$from,'to'=>$to,'full_row_verification'=>true,'report_parity'=>true,'load_seconds'=>$load,'migration_seconds'=>$copy,'verification_seconds'=>$verify,'rollup_build_seconds'=>$roll,'sizes'=>array('legacy'=>$legacy,'compact'=>$compact,'rollups'=>$rollups,'legacy_mib'=>mib($legacy),'compact_mib'=>mib($compact),'compact_plus_rollups_mib'=>mib(array_merge($compact,$rollups))),'reports'=>$reports,'single_write_microbenchmark'=>$write,'limitations'=>'Synthetic distribution differs from actual Convertico. MySQL metadata estimates; no HTTP, concurrency, cold-cache control, import normalizer or legacy linking in write baseline. Dashboard sum is query calculation only. Three samples, p95 is maximum; not a production SLA.');
+$result=array('dataset'=>$mode,'schema_profile'=>$profile,'index_allocated_bytes'=>$indexSizes,'counts'=>$counts,'engine'=>$wpdb->get_var('SELECT VERSION()'),'buffer_pool_bytes'=>(int)$wpdb->get_var('SELECT @@innodb_buffer_pool_size'),'from'=>$from,'to'=>$to,'full_row_verification'=>true,'report_parity'=>true,'load_seconds'=>$load,'migration_seconds'=>$copy,'verification_seconds'=>$verify,'rollup_build_seconds'=>$roll,'sizes'=>array('legacy'=>$legacy,'compact'=>$compact,'rollups'=>$rollups,'legacy_mib'=>mib($legacy),'compact_mib'=>mib($compact),'compact_plus_rollups_mib'=>mib(array_merge($compact,$rollups))),'reports'=>$reports,'single_write_microbenchmark'=>$write,'limitations'=>'Synthetic distribution differs from actual Convertico. MySQL metadata estimates; no HTTP, concurrency, cold-cache control, import normalizer or legacy linking in write baseline. Dashboard sum is query calculation only. Three samples, p95 is maximum; not a production SLA.');
 $out=getenv('WPVS_BENCH_RESULT')?:'wpvs-benchmark-result.json';
 check(file_put_contents($out,json_encode($result,JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR))!==false,'save benchmark');
 echo json_encode($result,JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR)."\n";

@@ -10,6 +10,11 @@ on:
         default: '1'
         required: true
         type: string
+      profile:
+        description: 'Disposable schema profile'
+        type: choice
+        options: [baseline, narrow]
+        default: narrow
 permissions:
   contents: read
 jobs:
@@ -49,6 +54,7 @@ jobs:
       - run: php tests/performance/storage-v2.php
         env:
           WPVS_BENCH_SCALE: ${{ inputs.scale || '1' }}
+          WPVS_BENCH_PROFILE: ${{ inputs.profile || 'narrow' }}
       - uses: actions/upload-artifact@v4
         with:
           name: wpvs-benchmark-${{ matrix.name }}
