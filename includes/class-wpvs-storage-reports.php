@@ -87,10 +87,17 @@ final class WPVS_Storage_Reports {
             // Reduce facts to referenced dictionary IDs before resolving effective identity.
             // Different pairs can still represent the same portable key: DISTINCT after JOIN.
             $events=self::table('events');$args=array($from,$to);
-            $result=self::query("SELECT COUNT(*) views FROM {$events} e WHERE ".self::date_where(),$args)[0];
+            $ready=$this->ready($from,$to);
+            if ($ready&&$from===$to) {
+                // A daily snapshot already contains exact unique counts for that day.
+                return self::query('SELECT views,visitors,sessions FROM '.self::table('day_summary').' WHERE local_day=%s',array($from))[0];
+            }
+            $result=$ready
+                ?self::query('SELECT COALESCE(SUM(views),0) views FROM '.self::table('day_summary').' WHERE local_day BETWEEN %s AND %s',$args)[0]
+                :self::query("SELECT COUNT(*) views FROM {$events} e WHERE ".self::date_where(),$args)[0];
             $visitors=self::table('visitors');
             $result['visitors']=self::query("SELECT COUNT(DISTINCT COALESCE(v.portable,v.hash)) n FROM (SELECT DISTINCT visitor_id FROM {$events} WHERE local_day BETWEEN %s AND %s) x JOIN {$visitors} v ON v.id=x.visitor_id",$args)[0]['n'];
-            if ($this->ready($from,$to)) {
+            if ($ready) {
                 $result['sessions']=self::query('SELECT COUNT(DISTINCT identity_key) n FROM '.self::table('day_sessions').' WHERE local_day BETWEEN %s AND %s',$args)[0]['n'];
             } else {
                 $sessions=self::table('sessions');
@@ -177,7 +184,16 @@ final class WPVS_Storage_Reports {
         foreach(array('ref_domain','utm_source','utm_medium') as $c) {
             $col=$this->column('events',$c);$groups[]=$col;$cols[]=self::label($col).' '.$c;
         }
-        $sql='SELECT '.implode(',',$cols).',COUNT(*) sessions FROM '.$this->from('events',array('f'))." JOIN ({$first}) first_hits ON first_hits.first_id=e.id GROUP BY ".implode(',',$groups);
+        if ($this->compact) {
+            // First-touch selection is unchanged, including timestamp/ID ties.
+            // Aggregate by numeric source_id BEFORE converting source strings and
+            // merging legacy-collation groups (campaign is not part of attribution).
+            $facts=self::table('events');$sources=self::table('sources');
+            $numeric="SELECT e.source_id,COUNT(*) n FROM ({$first}) first_hits JOIN {$facts} e ON e.id=first_hits.first_id GROUP BY e.source_id";
+            $sql='SELECT '.implode(',',$cols).",SUM(x.n) sessions FROM ({$numeric}) x JOIN {$sources} f ON f.id=x.source_id GROUP BY ".implode(',',$groups);
+        } else {
+            $sql='SELECT '.implode(',',$cols).',COUNT(*) sessions FROM '.$this->from('events',array('f'))." JOIN ({$first}) first_hits ON first_hits.first_id=e.id GROUP BY ".implode(',',$groups);
+        }
         $rows=self::query($sql,array($from,$to));
         return WPVS_Traffic::aggregate($rows,wp_parse_url(home_url('/'),PHP_URL_HOST)?:'');
     }
