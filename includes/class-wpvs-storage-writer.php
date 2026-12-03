@@ -4,7 +4,19 @@ if (!defined('ABSPATH')) {exit;}
  * Isolated direct-write laboratory. No production hooks or cutover.
  * All writes use the compact tables; existing migration dictionaries use the same digest.
  */
+final class WPVS_Storage_Retryable_Error extends RuntimeException {}
 final class WPVS_Storage_Writer {
+    const MAX_ATTEMPTS=4;
+    private static $retries=0;
+    public static function retry_count() {return self::$retries;}
+    private static function db_error($message) {
+        // wpdb exposes last_error, not a portable numeric driver errno.
+        // Match only the standard InnoDB lock errors; unknown/localized messages fail closed.
+        if (preg_match('/^(Deadlock found when trying to get lock|Lock wait timeout exceeded)(?:;|$)/i',(string)$message)) {
+            return new WPVS_Storage_Retryable_Error('Compact transaction lock conflict');
+        }
+        return new RuntimeException('Compact database operation failed: '.$message);
+    }
     const OPTION='wpvs_v2_direct_lab';
     private static function table($name) {
         global $wpdb;
@@ -13,13 +25,13 @@ final class WPVS_Storage_Writer {
     private static function query($sql,$args=array()) {
         global $wpdb;
         $r=$wpdb->query($args?$wpdb->prepare($sql,$args):$sql);
-        if ($r===false) {throw new RuntimeException('Compact write failed: '.$wpdb->last_error);}
+        if ($r===false) {throw self::db_error($wpdb->last_error);}
         return $r;
     }
     private static function rows($sql,$args=array()) {
         global $wpdb;
         $r=$wpdb->get_results($args?$wpdb->prepare($sql,$args):$sql,ARRAY_A);
-        if ($wpdb->last_error||!is_array($r)) {throw new RuntimeException('Compact read failed: '.$wpdb->last_error);}
+        if ($wpdb->last_error||!is_array($r)) {throw self::db_error($wpdb->last_error);}
         return $r;
     }
     private static function active() {
@@ -46,9 +58,29 @@ final class WPVS_Storage_Writer {
         update_option(self::OPTION,'ready',false);
     }
     private static function transaction($fn) {
-        self::query('START TRANSACTION');
-        try {$result=$fn();self::query('COMMIT');return $result;}
-        catch(Throwable $e) {self::query('ROLLBACK');throw $e;}
+        for ($attempt=1;$attempt<=self::MAX_ATTEMPTS;$attempt++) {
+            // Narrow gap-lock contention during dictionary lookup and identity work.
+            self::query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+            self::query('START TRANSACTION');
+            try {$result=$fn();}
+            catch(Throwable $e) {
+                // InnoDB may already have rolled back a deadlock victim, but a lock
+                // timeout can leave the transaction open. Always explicitly roll back.
+                self::query('ROLLBACK');
+                if (!($e instanceof WPVS_Storage_Retryable_Error)||$attempt===self::MAX_ATTEMPTS) {throw $e;}
+                self::$retries++;
+                usleep(random_int(5000,15000)*$attempt);
+                continue;
+            }
+            // Never automatically replay after an ambiguous COMMIT outcome.
+            try {self::query('COMMIT');}
+            catch(Throwable $e) {
+                try {self::query('ROLLBACK');}catch(Throwable $ignored){}
+                throw new RuntimeException('Compact commit outcome not confirmed; reconcile by stable event UID',0,$e);
+            }
+            return $result;
+        }
+        throw new LogicException('Unreachable transaction state');
     }
     private static function hex($value,$optional=false) {
         if ($optional&&($value===null||$value==='')) {return $value;}

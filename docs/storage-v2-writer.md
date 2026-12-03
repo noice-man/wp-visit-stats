@@ -8,3 +8,7 @@ This is a write-path laboratory, not a production storage switch. No live tracki
 - export_batch(kind,cursor,limit): reconstructs original transfer fields including NULL/empty portable keys. This is a low-level adapter, not yet integrated with NDJSON framing or WordPress import/export endpoints.
 
 Requires a clean test environment and InnoDB. No automatic production migration, no actual cutover, no reverse replication. Duplicate imports do not modify an existing record. No cross-request dictionary cache or GC; query count and concurrency must be measured before claiming a live performance improvement.
+
+## Lock retries and concurrent writes
+
+Writer transactions use READ COMMITTED to reduce gap locks. Standard InnoDB deadlock/lock-timeout messages exposed by wpdb are retried only after explicit rollback, at most four attempts with bounded randomized backoff. Other errors and unknown/localized messages are not retried. COMMIT failure is never automatically replayed; reconcile by the stable UID. The budget limits retries, not the underlying lock wait duration. This does not guarantee delivery after exhausted retries, PHP termination or DB disconnection; no durable client/server retry spool is implemented. CI uses six independent PHP processes and database sessions, each submitting 100 shared and 100 distinct UIDs of each event type (2400 requests), checks every expected payload and exact count, and injects lock timeout failures to verify rollback and retry limits. This is an isolated SQL integration test, not an HTTP load test or production SLA.
