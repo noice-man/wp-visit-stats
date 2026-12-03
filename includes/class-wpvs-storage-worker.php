@@ -48,6 +48,7 @@ final class WPVS_Storage_Worker {
         try {
             if ($mode==='online') {
                 $state=WPVS_Storage_Online::status();
+                if (!empty($state['paused'])) {$result['paused']=true;$result['ok']=true;return $result;}
                 foreach(array('events','goals') as $k) {
                     if (microtime(true)>=$deadline) {break;}
                     if (empty($state['tables'][$k]['done'])) {$result['operations']['backfill_'.$k]=WPVS_Storage_Online::backfill($k,250);}

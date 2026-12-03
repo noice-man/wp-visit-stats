@@ -11,6 +11,7 @@ final class WPVS_Admin {
         add_action('admin_post_wpvs_save_virtual_goal',array('WPVS_Virtual_Goals','save'));
         add_action('admin_post_wpvs_save_funnel',array('WPVS_Funnels','save'));
         add_action('admin_post_wpvs_export_analytics',array('WPVS_Analytics_Export','download'));
+        WPVS_Migration_Admin::boot();
         add_action('wp_ajax_wpvs_dashboard_report',array(__CLASS__,'ajax_dashboard'));
         add_action('restrict_manage_posts',array(__CLASS__,'list_period'));
         add_filter('the_posts',array(__CLASS__,'preload_counts'),10,2);
@@ -32,6 +33,7 @@ final class WPVS_Admin {
         add_submenu_page('wp-visit-stats','Виртуальные цели','Виртуальные цели','manage_options','wp-visit-stats-virtual-goals',array(__CLASS__,'virtual_goals'));
         add_submenu_page('wp-visit-stats','Воронки','Воронки','manage_options','wp-visit-stats-funnels',array('WPVS_Funnels','page'));
         add_submenu_page('wp-visit-stats','Экспорт аналитики','Экспорт аналитики','manage_options','wp-visit-stats-analytics-export',array('WPVS_Analytics_Export','page'));
+        WPVS_Migration_Admin::menu();
         add_submenu_page('wp-visit-stats','Настройки','Настройки','manage_options','wp-visit-stats-settings',array(__CLASS__,'settings'));
         add_submenu_page('wp-visit-stats','Перенос данных','Перенос данных','manage_options','wp-visit-stats-transfer',array('WPVS_Transfer','page'));
     }

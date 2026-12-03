@@ -34,6 +34,7 @@ WPVS_Storage_Adapter::register_cli();
 require_once WPVS_DIR . 'includes/class-wpvs-storage-worker.php';
 WPVS_Storage_Worker::register_cli();
 WPVS_Storage_Worker::boot();
+require_once WPVS_DIR . 'includes/class-wpvs-migration-admin.php';
 require_once WPVS_DIR . 'includes/class-wpvs-transfer.php';
 require_once WPVS_DIR . 'includes/class-wpvs-admin.php';
 register_activation_hook(__FILE__, array('WPVS_Core','activate'));

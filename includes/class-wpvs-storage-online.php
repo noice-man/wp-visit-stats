@@ -57,6 +57,8 @@ final class WPVS_Storage_Online {
         }
     }
     private static function state() {
+        // Non-autoloaded state: invalidate request-local cache after obtaining the lock.
+        if (function_exists('wp_cache_delete')) {wp_cache_delete(self::OPTION,'options');}
         $s=get_option(self::OPTION,false);
         if (!is_array($s)||($s['phase']??'')!=='capturing') {throw new RuntimeException('Online lab is not initialized or initialization failed.');}
         self::assert_triggers();
@@ -85,7 +87,7 @@ final class WPVS_Storage_Online {
             foreach($ddl as $sql) {self::query($sql);}
             foreach(self::triggers() as $spec) {self::query($spec['sql']);}
             self::assert_triggers();
-            $state=array('phase'=>'capturing','tables'=>array());
+            $state=array('phase'=>'capturing','paused'=>false,'verification'=>array(),'tables'=>array());
             foreach(array('events','goals') as $kind) {
                 $state['tables'][$kind]=array('cursor'=>'0','max_id'=>(string)self::scalar('SELECT COALESCE(MAX(id),0) FROM '.self::source($kind)),'done'=>false);
             }
@@ -93,31 +95,42 @@ final class WPVS_Storage_Online {
             return $state;
         });
     }
+    public static function pause($paused) {
+        return self::lock(function()use($paused){
+            $state=self::state();$state['paused']=(bool)$paused;
+            if (!$paused) {$state['verification']=array();}
+            update_option(self::OPTION,$state,false);return $state;
+        });
+    }
+    private static function assert_running($state) {
+        if (!empty($state['paused'])) {throw new RuntimeException('Migration processing is paused.');}
+    }
     private static function limit($limit) {return max(1,min(1000,(int)$limit));}
     public static function backfill($kind,$limit=250) {
         return self::lock(function()use($kind,$limit){
-            $src=self::source($kind);$state=self::state();$part=$state['tables'][$kind];
+            $src=self::source($kind);$state=self::state();self::assert_running($state);$part=$state['tables'][$kind];
             if ($part['done']) {return $part;}
             $limit=self::limit($limit);
             $ids=array_column(self::rows("SELECT id FROM {$src} WHERE id>CAST(%s AS UNSIGNED) AND id<=CAST(%s AS UNSIGNED) ORDER BY id LIMIT {$limit}",array($part['cursor'],$part['max_id'])),'id');
             if ($ids) {WPVS_Storage_V2::reconcile($kind,$ids,false);$part['cursor']=(string)end($ids);}
             if (!$ids||$part['cursor']===$part['max_id']) {$part['done']=true;}
-            $state['tables'][$kind]=$part;update_option(self::OPTION,$state,false);
+            $state['tables'][$kind]=$part;$state['verification']=array();update_option(self::OPTION,$state,false);
             return $part;
         });
     }
     public static function drain($kind,$limit=250) {
         return self::lock(function()use($kind,$limit){
-            self::source($kind);self::state();$limit=self::limit($limit);$queue=self::table('change_queue');
+            self::source($kind);$state=self::state();self::assert_running($state);$limit=self::limit($limit);$queue=self::table('change_queue');
             $ids=array_column(self::rows("SELECT row_id FROM {$queue} WHERE kind=%s ORDER BY row_id LIMIT {$limit}",array($kind)),'row_id');
             $n=$ids?WPVS_Storage_V2::reconcile($kind,$ids,true):0;
+            if ($n) {$state['verification']=array();update_option(self::OPTION,$state,false);}
             return array('processed'=>$n,'pending'=>(int)self::scalar("SELECT COUNT(*) FROM {$queue} WHERE kind=%s",array($kind)));
         });
     }
     /** Rebuild only dirty dates under the same advisory lock as shadow reconciliation. */
     public static function rollup($limit=7) {
         return self::lock(function()use($limit){
-            $state=self::state();
+            $state=self::state();self::assert_running($state);
             foreach(array('events','goals') as $kind) {
                 if (empty($state['tables'][$kind]['done'])) {throw new RuntimeException('Complete both backfills before building rollups.');}
             }
@@ -136,7 +149,9 @@ final class WPVS_Storage_Online {
     }
     /** Bounded full-row comparison, only with external writers quiesced. */
     public static function verify($kind,$cursor='0',$limit=1000) {
-        return self::lock(function()use($kind,$cursor,$limit){
+        return self::lock(function()use($kind,$cursor,$limit){return self::verify_locked($kind,$cursor,$limit);});
+    }
+    private static function verify_locked($kind,$cursor,$limit) {
             $src=self::source($kind);$target=self::table($kind);$state=self::state();$queue=self::table('change_queue');
             foreach(array('events','goals') as $k) {
                 if (empty($state['tables'][$k]['done'])) {throw new RuntimeException('Backfill incomplete');}
@@ -150,6 +165,29 @@ final class WPVS_Storage_Online {
             if ($ids) {WPVS_Storage_V2::verify_ids($kind,$ids);}
             if ((int)self::scalar("SELECT EXISTS(SELECT 1 FROM {$queue})")) {throw new RuntimeException('Source changed during verification');}
             return array('cursor'=>$ids?(string)end($ids):(string)$cursor,'checked'=>count($ids),'done'=>count($ids)<$limit,'mismatches'=>0,'note'=>'Writers must remain stopped throughout all verification batches; not a cutover certificate.');
+    }
+    /** Persist bounded verification progress under the same lock as migration.
+     * Operator must stop all writers externally; this is never a cutover authorization. */
+    public static function verify_next($kind,$restart=false,$limit=1000) {
+        return self::lock(function()use($kind,$restart,$limit){
+            self::source($kind);$state=self::state();
+            if (empty($state['paused'])) {throw new RuntimeException('Pause migration and stop all source writers first.');}
+            $previous=$restart?array():($state['verification'][$kind]??array());
+            $queue=self::table('change_queue');
+            if ((int)self::scalar("SELECT EXISTS(SELECT 1 FROM {$queue})")) {
+                $state['verification']=array();update_option(self::OPTION,$state,false);
+                throw new RuntimeException('New changes detected. Resume and drain before restarting verification.');
+            }
+            if (!empty($previous['done'])) {return $previous;}
+            try {
+                $result=self::verify_locked($kind,$previous['cursor']??'0',$limit);
+            } catch(Throwable $e) {
+                $state['verification']=array();update_option(self::OPTION,$state,false);throw $e;
+            }
+            $result['checked_total']=(int)($previous['checked_total']??0)+$result['checked'];
+            $result['checked_at']=gmdate('c');
+            $state['verification'][$kind]=$result;update_option(self::OPTION,$state,false);
+            return $result;
         });
     }
     public static function status() {
@@ -157,6 +195,7 @@ final class WPVS_Storage_Online {
             $state=self::state();$queue=self::table('change_queue');
             foreach(array('events','goals') as $kind) {$state['tables'][$kind]['pending']=(int)self::scalar("SELECT COUNT(*) FROM {$queue} WHERE kind=%s",array($kind));}
             $state['dirty_days']=(int)self::scalar('SELECT COUNT(*) FROM '.self::table('dirty_days'));
+            if ($state['tables']['events']['pending']||$state['tables']['goals']['pending']) {$state['verification']=array();}
             $state['note']='Point-in-time queue counts; not a cutover certificate.';
             return $state;
         });
