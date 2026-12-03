@@ -310,6 +310,7 @@ final class WPVS_Transfer {
     }
 
     private static function insert_record($kind, $row) {
+        try {WPVS_Storage_Adapter::assert_writable();}catch(Throwable $e) {return false;}
         if (WPVS_Storage_Adapter::compact()) {return WPVS_Storage_Adapter::insert_import($kind,$row);}
         global $wpdb;
         if ($kind === 'events') {

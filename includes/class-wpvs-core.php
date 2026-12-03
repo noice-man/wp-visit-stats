@@ -125,6 +125,7 @@ final class WPVS_Core {
     }
     /** Link legacy HMAC identities to portable keys, including earlier goal events. */
     private static function link_legacy_rows($visitor_hash, $session_hash, $visitor_key, $session_key) {
+        try {WPVS_Storage_Adapter::assert_writable();}catch(Throwable $e) {return;}
         if (WPVS_Storage_Adapter::compact() || get_option('wpvs_transfer_schema_version') !== '1') { return; }
         global $wpdb;
         foreach (array(self::table(), WPVS_Goals::table()) as $table) {
@@ -189,6 +190,7 @@ final class WPVS_Core {
      * Other routes (archives, 404, external paths) remain unattributed.
      */
     public static function repair_attribution_batch($cursor=0,$limit=150) {
+        WPVS_Storage_Adapter::assert_writable();
         if (WPVS_Storage_Adapter::compact()) {throw new RuntimeException('Legacy attribution repair unavailable in compact lab.');}
         global $wpdb;
         $limit=max(1,min(150,absint($limit)));

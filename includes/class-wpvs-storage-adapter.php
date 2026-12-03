@@ -4,16 +4,17 @@ if (!defined('ABSPATH')) {exit;}
 final class WPVS_Storage_Adapter {
     const OPTION='wpvs_v2_adapter_lab';
     public static function compact() {
-        if (class_exists('WPVS_Storage_Cutover')&&WPVS_Storage_Cutover::configured()) {
+        if (class_exists('WPVS_Storage_Cutover')) {
             $phase=WPVS_Storage_Cutover::phase();
             if (in_array($phase,array('compact','rolling_back'),true)) {return true;}
         }
         return defined('WPVS_STORAGE_LAB_MODE') && WPVS_STORAGE_LAB_MODE==='compact';
     }
-    private static function assert_writable() {
+    public static function assert_writable() {
         if (class_exists('WPVS_Storage_Cutover')) {WPVS_Storage_Cutover::assert_writable();}
     }
     public static function assert_ready() {
+        if (class_exists('WPVS_Storage_Cutover')&&in_array(WPVS_Storage_Cutover::phase(),array('compact','rolling_back'),true)&&!WPVS_Storage_Cutover::configured()) {throw new RuntimeException('Restore explicit cutover configuration; no legacy fallback.');}
         if (get_option(self::OPTION,false)!=='ready'||get_option(WPVS_Storage_Writer::OPTION,false)!=='ready') {throw new RuntimeException('Compact test storage not prepared; no legacy fallback.');}
     }
     private static function kind($k) {

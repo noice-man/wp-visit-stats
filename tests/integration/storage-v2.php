@@ -286,6 +286,51 @@ check($failed,'verification refuses new changes');
 check(!WPVS_Migration_Admin::dispatch('resume')['paused'],'resume for catchup');
 WPVS_Storage_Online::drain('events',10);
 check(WPVS_Storage_Online::status()['verification']===array(),'verification reset after resume');
+// Cutover lab: actual adapter routing on the migrated nonempty fixture.
+require_once dirname(__DIR__,2).'/includes/class-wpvs-storage-cutover.php';
+define('WPVS_STORAGE_LAB_CUTOVER',true);
+$failed=false;try{WPVS_Storage_Cutover::activate(true);}catch(RuntimeException $e){$failed=true;}
+check($failed,'unverified cutover rejected');
+WPVS_Storage_Online::pause(true);
+foreach(array('events','goals') as $k){do{$v=WPVS_Storage_Online::verify_next($k,false,2);}while(!$v['done']);}
+$failed=false;try{WPVS_Storage_Cutover::activate();}catch(RuntimeException $e){$failed=true;}
+check($failed,'external quiescence required');
+check(WPVS_Storage_Cutover::activate(true)['phase']==='compact','verified cutover');
+check(WPVS_Storage_Adapter::compact(),'compact routing after cutover');
+$failed=false;try{WPVS_Storage_Online::pause(false);}catch(RuntimeException $e){$failed=true;}
+check($failed,'forward worker cannot resume');
+$event=array('event_uid'=>hash('sha256','cutover-event'),'created_at'=>'2026-12-05 10:00:00','local_day'=>'2026-12-05','visitor_hash'=>str_repeat('1',64),'session_hash'=>str_repeat('2',64),'visitor_key'=>str_repeat('3',64),'session_key'=>str_repeat('4',64),'post_id'=>5,'path'=>'/new/','ref_domain'=>'yandex.ru','utm_source'=>'','utm_medium'=>'','utm_campaign'=>'','device'=>'desktop','browser'=>'Chrome');
+$cg=array_intersect_key($event,array_flip(array('event_uid','created_at','local_day','visitor_hash','session_hash','visitor_key','session_key','post_id','path')));
+$cg=array_merge($cg,array('goal_name'=>'tool_download','counter_id'=>123,'source'=>'metrika'));
+check(WPVS_Storage_Adapter::insert_live('events',$event,array())===1,'new live event after cutover');
+check(WPVS_Storage_Adapter::insert_import('goals',$cg)===1,'new imported goal after cutover');
+check(WPVS_Storage_Adapter::insert_import('goals',$cg)===0,'repeat import after cutover');
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_events WHERE local_day='2026-12-05'")===0,'legacy has not received new event yet');
+sql("UPDATE wp_wpvs_v2_goals SET counter_id=987 WHERE id=2");
+check(WPVS_Storage_Adapter::cleanup('events','2026-12-02',1)===1,'retention after cutover');
+$st=WPVS_Storage_Cutover::status();check($st['pending']['events']===2&&$st['pending']['goals']===2,'new, changed and deleted rows journaled');
+sql("START TRANSACTION");sql("UPDATE wp_wpvs_v2_goals SET counter_id=555 WHERE id=4");sql("ROLLBACK");
+check(WPVS_Storage_Cutover::status()['pending']['goals']===2,'reverse journal rollback atomic');
+check(WPVS_Storage_Cutover::begin_rollback(true)['phase']==='rolling_back','enter rollback');
+check(WPVS_Storage_Adapter::insert_live('events',array_replace($event,array('event_uid'=>hash('sha256','blocked-write'))),array())===false,'adapter writes blocked during rollback');
+$failed=false;try{WPVS_Storage_Cutover::finish_rollback(true);}catch(RuntimeException $e){$failed=true;}
+check($failed,'premature rollback switch blocked');
+// Forced reverse replay failure leaves original row and queued mutation intact.
+sql("CREATE TRIGGER test_reverse_failure BEFORE INSERT ON wp_wpvs_goals FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='forced reverse failure'");
+$failed=false;try{WPVS_Storage_Cutover::drain('goals',1,true);}catch(RuntimeException $e){$failed=true;}
+check($failed,'reverse transaction fails closed');
+check((int)$wpdb->get_var("SELECT counter_id FROM wp_wpvs_goals WHERE id=2")===444,'legacy row restored on failed replay');
+check(WPVS_Storage_Cutover::status()['pending']['goals']===2,'reverse queue retained');
+sql("DROP TRIGGER test_reverse_failure");
+foreach(array('events','goals') as $k){do{$v=WPVS_Storage_Cutover::drain($k,1,true);}while($v['pending']);}
+foreach(array('events','goals') as $k){do{$v=WPVS_Storage_Cutover::verify_next($k,2,true);}while(!$v['done']);}
+check(WPVS_Storage_Cutover::finish_rollback(true)['phase']==='rolled_back','rollback routing after full verify');
+check(!WPVS_Storage_Adapter::compact(),'legacy routing restored');
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_events WHERE local_day='2026-12-05'")===1,'post-cutover event preserved');
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_goals WHERE local_day='2026-12-05'")===1,'post-cutover goal preserved');
+check((int)$wpdb->get_var("SELECT counter_id FROM wp_wpvs_goals WHERE id=2")===987,'updated goal preserved');
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_events WHERE local_day='2026-12-01'")===0,'retention deletion preserved');
+echo "OK: verified cutover, live/import routing, reverse DML journal, rollback retry, exact reverse verification and legacy routing restored\n";
 $failed=false;try{WPVS_Migration_Admin::dispatch('abort');}catch(RuntimeException $e){$failed=true;}
 check($failed,'abort confirmation required');
 check(WPVS_Migration_Admin::dispatch('abort',true)['phase']==='aborted','capture abort');
@@ -302,6 +347,9 @@ check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_pages WHERE digest=UN
 foreach(array_keys(WPVS_Storage_Rollups::schema()) as $suffix){sql('DROP TABLE wp_wpvs_v2_'.$suffix);}
 foreach(array_keys(WPVS_Storage_V2::schema()) as $suffix){sql('DROP TABLE wp_wpvs_v2_'.$suffix);}
 sql('DROP TABLE wp_wpvs_v2_dirty_days');sql('DROP TABLE wp_wpvs_v2_change_queue');
+sql('DROP VIEW wp_wpvs_v2_read_events');sql('DROP VIEW wp_wpvs_v2_read_goals');
+sql('DROP TABLE wp_wpvs_v2_identity_links');sql('DROP TABLE wp_wpvs_v2_reverse_queue');
+unset($GLOBALS['options'][WPVS_Storage_Cutover::OPTION],$GLOBALS['options'][WPVS_Storage_Writer::OPTION],$GLOBALS['options'][WPVS_Storage_Adapter::OPTION]);
 unset($GLOBALS['options'][WPVS_Storage_V2::STATE],$GLOBALS['options'][WPVS_Storage_Rollups::OPTION],$GLOBALS['options'][WPVS_Storage_Online::OPTION]);
 WPVS_Storage_Writer::init();
 $legacyCounts=array();

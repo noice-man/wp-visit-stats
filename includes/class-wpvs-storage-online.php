@@ -97,13 +97,15 @@ final class WPVS_Storage_Online {
     }
     public static function pause($paused) {
         return self::lock(function()use($paused){
-            $state=self::state();$state['paused']=(bool)$paused;
+            $state=self::state();
+            if (!$paused&&class_exists('WPVS_Storage_Cutover')&&WPVS_Storage_Cutover::phase()!=='legacy') {throw new RuntimeException('Cannot resume forward capture after cutover.');}
+            $state['paused']=(bool)$paused;
             if (!$paused) {$state['verification']=array();}
             update_option(self::OPTION,$state,false);return $state;
         });
     }
     private static function assert_running($state) {
-        if (!empty($state['paused'])) {throw new RuntimeException('Migration processing is paused.');}
+        if (!empty($state['paused'])||(class_exists('WPVS_Storage_Cutover')&&WPVS_Storage_Cutover::phase()!=='legacy')) {throw new RuntimeException('Migration processing is paused or cut over.');}
     }
     private static function limit($limit) {return max(1,min(1000,(int)$limit));}
     public static function backfill($kind,$limit=250) {
@@ -204,6 +206,7 @@ final class WPVS_Storage_Online {
     public static function abort_capture() {
         return self::lock(function(){
             $state=get_option(self::OPTION,false);
+            if (class_exists('WPVS_Storage_Cutover')&&!in_array(WPVS_Storage_Cutover::phase(),array('legacy','rolled_back'),true)) {throw new RuntimeException('Cannot remove forward capture during cutover.');}
             if (!is_array($state)||!in_array($state['phase']??'',array('initializing','capturing','aborting'),true)) {throw new RuntimeException('No capture to abort');}
             $state['phase']='aborting';update_option(self::OPTION,$state,false);
             foreach(self::triggers() as $name=>$spec) {self::query("DROP TRIGGER IF EXISTS {$name}");}
