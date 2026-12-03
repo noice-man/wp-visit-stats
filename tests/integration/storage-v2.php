@@ -329,7 +329,8 @@ check(!WPVS_Storage_Adapter::compact(),'legacy routing restored');
 check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_events WHERE local_day='2026-12-05'")===1,'post-cutover event preserved');
 check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_goals WHERE local_day='2026-12-05'")===1,'post-cutover goal preserved');
 check((int)$wpdb->get_var("SELECT counter_id FROM wp_wpvs_goals WHERE id=2")===987,'updated goal preserved');
-check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_events WHERE local_day='2026-12-01'")===0,'retention deletion preserved');
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_events WHERE id=3")===0,'retention deletion preserved');
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_events WHERE id=8")===1,'bounded retention leaves other rows');
 echo "OK: verified cutover, live/import routing, reverse DML journal, rollback retry, exact reverse verification and legacy routing restored\n";
 $failed=false;try{WPVS_Migration_Admin::dispatch('abort');}catch(RuntimeException $e){$failed=true;}
 check($failed,'abort confirmation required');
