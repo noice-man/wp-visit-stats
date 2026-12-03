@@ -80,6 +80,7 @@ final class WPVS_Storage_V2 {
         return $ddl;
     }
     public static function init() {
+        if (get_option('wpvs_v2_direct_lab',false)!==false) {throw new RuntimeException('Direct-write laboratory already exists.');}
         if (get_option('wpvs_v2_online_state',false)!==false) {throw new RuntimeException('Online laboratory already exists.');}
         if (get_option(self::STATE,false)!==false) {throw new RuntimeException('Lab already initialized; use status or copy.');}
         // Never reuse an unknown or partially initialized table.

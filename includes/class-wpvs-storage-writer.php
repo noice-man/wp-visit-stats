@@ -113,7 +113,10 @@ final class WPVS_Storage_Writer {
     private static function queue_link($kind,$hash,$portable) {
         if ($portable===null||$portable==='') {return;}
         $table=self::table($kind);$queue=self::table('identity_links');
-        $rows=self::rows("SELECT id FROM {$table} WHERE \x60hash\x60=UNHEX(%s) AND (portable IS NULL OR portable='') LIMIT 1",array(bin2hex($hash)));
+        $fk=$kind==='visitors'?'visitor_id':'session_id';
+        $events=self::table('events');$goals=self::table('goals');
+        // Orphan dictionary tuples remain until GC. Do not repeatedly queue them.
+        $rows=self::rows("SELECT d.id FROM {$table} d WHERE d.`hash`=UNHEX(%s) AND (d.portable IS NULL OR d.portable='') AND (EXISTS(SELECT 1 FROM {$events} e WHERE e.{$fk}=d.id) OR EXISTS(SELECT 1 FROM {$goals} g WHERE g.{$fk}=d.id)) LIMIT 1",array(bin2hex($hash)));
         if ($rows) {
             self::query("INSERT INTO {$queue} (kind,legacy_hash,portable) VALUES (%s,UNHEX(%s),UNHEX(%s)) ON DUPLICATE KEY UPDATE legacy_hash=VALUES(legacy_hash)",array($kind,bin2hex($hash),bin2hex($portable)));
         }

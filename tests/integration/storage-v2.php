@@ -294,5 +294,11 @@ $failed=false;try{WPVS_Storage_Writer::insert('events',array_replace($live,array
 check($failed,'malformed uid rejected');
 check(WPVS_Storage_Writer::cleanup('events','2026-12-02',1)===1,'bounded cleanup');
 check(count(WPVS_Storage_Writer::export_batch('events'))===1,'cleanup reflected in transfer');
+check(WPVS_Storage_Writer::insert('events',array_replace($live,array('event_uid'=>hash('sha256','direct-3'))),true)===1,'repeat live visitor');
+check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_identity_links')===0,'orphan legacy dictionaries do not requeue');
+check(WPVS_Storage_Writer::insert('events',array_replace($row,array('event_uid'=>hash('sha256','direct-late-import'))))===1,'late import');
+check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_identity_links')===0,'import alone does not link');
+check(WPVS_Storage_Writer::insert('events',array_replace($live,array('event_uid'=>hash('sha256','direct-4'))),true)===1,'live after late import');
+check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_identity_links')===2,'late imports requeue on live activity');
 foreach(array('events','goals') as $kind){check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_'.$kind)===$legacyCounts[$kind],'legacy untouched');}
 echo "OK: direct compact write, migration digest parity, deduplication, transfer roundtrip, deferred bounded identity linking, atomic rollback, retention\n";

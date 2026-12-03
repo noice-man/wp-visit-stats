@@ -64,7 +64,7 @@ final class WPVS_Storage_Online {
     }
     public static function init() {
         return self::lock(function(){
-            if (get_option(self::OPTION,false)!==false||get_option(WPVS_Storage_V2::STATE,false)!==false||get_option('wpvs_v2_rollups_version',false)!==false) {throw new RuntimeException('Use a clean isolated clone with no existing v2 state.');}
+            if (get_option('wpvs_v2_direct_lab',false)!==false||get_option(self::OPTION,false)!==false||get_option(WPVS_Storage_V2::STATE,false)!==false||get_option('wpvs_v2_rollups_version',false)!==false) {throw new RuntimeException('Use a clean isolated clone with no existing v2 state.');}
             global $wpdb;
             $ddl=WPVS_Storage_V2::schema();
             $queue=self::table('change_queue');$dirty=self::table('dirty_days');
