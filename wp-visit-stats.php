@@ -20,6 +20,7 @@ define('WPVS_URL', plugin_dir_url(__FILE__));
 require_once WPVS_DIR . 'includes/class-wpvs-core.php';
 require_once WPVS_DIR . 'includes/class-wpvs-traffic.php';
 require_once WPVS_DIR . 'includes/class-wpvs-goals.php';
+require_once WPVS_DIR . 'includes/class-wpvs-virtual-goals.php';
 require_once WPVS_DIR . 'includes/class-wpvs-transfer.php';
 require_once WPVS_DIR . 'includes/class-wpvs-admin.php';
 register_activation_hook(__FILE__, array('WPVS_Core','activate'));

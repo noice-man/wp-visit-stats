@@ -7,6 +7,7 @@ final class WPVS_Admin {
         add_action('admin_menu',array(__CLASS__,'menu'));
         add_action('admin_enqueue_scripts',array(__CLASS__,'assets'));
         add_action('admin_post_wpvs_save_settings',array(__CLASS__,'save_settings'));
+        add_action('admin_post_wpvs_save_virtual_goal',array('WPVS_Virtual_Goals','save'));
         add_action('restrict_manage_posts',array(__CLASS__,'list_period'));
         add_filter('the_posts',array(__CLASS__,'preload_counts'),10,2);
         add_action('load-edit.php',array(__CLASS__,'repair_old_attribution'));
@@ -24,6 +25,7 @@ final class WPVS_Admin {
     public static function menu() {
         add_menu_page('WP Visit Stats','Статистика визитов','manage_options','wp-visit-stats',array(__CLASS__,'dashboard'),'dashicons-chart-line',65);
         add_submenu_page('wp-visit-stats','Цели','Цели','manage_options','wp-visit-stats-goals',array(__CLASS__,'goals'));
+        add_submenu_page('wp-visit-stats','Виртуальные цели','Виртуальные цели','manage_options','wp-visit-stats-virtual-goals',array(__CLASS__,'virtual_goals'));
         add_submenu_page('wp-visit-stats','Настройки','Настройки','manage_options','wp-visit-stats-settings',array(__CLASS__,'settings'));
         add_submenu_page('wp-visit-stats','Перенос данных','Перенос данных','manage_options','wp-visit-stats-transfer',array('WPVS_Transfer','page'));
     }
@@ -302,13 +304,18 @@ final class WPVS_Admin {
         echo '<p><a href="'.esc_url(admin_url('admin.php?page=wp-visit-stats-settings')).'">Настройки</a> · <a target="_blank" rel="noopener noreferrer" href="https://ворд-пресс.рф/solutions/wp-visit-stats-wordpress-setup/">Инструкция</a></p>';
         echo '</div>';
     }
+    public static function virtual_goals() {
+        if (!current_user_can('manage_options')) { wp_die('Недостаточно прав',403); }
+        list($from,$to)=self::dates();
+        WPVS_Virtual_Goals::render($from,$to);
+    }
     public static function goals() {
         if (!current_user_can('manage_options')) {wp_die(esc_html__('Недостаточно прав.'));}
         list($from,$to)=self::dates();
         $raw=isset($_GET['wpvs_goal'])?sanitize_text_field(wp_unslash($_GET['wpvs_goal'])):'';
         $selected=WPVS_Goals::valid_goal($raw)?$raw:'';
         $items=WPVS_Goals::overview($from,$to);
-        echo '<div class="wrap wpvs-wrap"><h1>WP Visit Stats — цели</h1>';
+        echo '<div class="wrap wpvs-wrap"><h1>WP Visit Stats — цели</h1><p><a class="button" href="'.esc_url(admin_url('admin.php?page=wp-visit-stats-virtual-goals')).'">Виртуальные цели по правилам</a></p>';
         echo '<p class="description">Учитываются события, полученные нашим сервером, а не подтверждённые конверсии Яндекс Метрики. Уникальность сеансов и посетителей — по cookie WP Visit Stats.</p>';
         echo '<form class="wpvs-filter" method="get"><input type="hidden" name="page" value="wp-visit-stats-goals" />';
         echo '<label>С <input type="date" name="wpvs_from" value="'.esc_attr($from).'" required /></label>';
