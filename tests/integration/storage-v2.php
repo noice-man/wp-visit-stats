@@ -302,3 +302,54 @@ check(WPVS_Storage_Writer::insert('events',array_replace($live,array('event_uid'
 check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_identity_links')===2,'late imports requeue on live activity');
 foreach(array('events','goals') as $kind){check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_'.$kind)===$legacyCounts[$kind],'legacy untouched');}
 echo "OK: direct compact write, migration digest parity, deduplication, transfer roundtrip, deferred bounded identity linking, atomic rollback, retention\n";
+
+// The normal WordPress handlers default to legacy. The direct lab must explicitly
+// prepare a fresh isolated site before any route can select the compact store.
+require_once dirname(__DIR__,2).'/includes/class-wpvs-transfer.php';
+check(!WPVS_Storage_Adapter::compact(),'legacy routing default');
+check(WPVS_Storage_Adapter::read_table('events')==='wp_wpvs_events','default table');
+$failed=false;try{WPVS_Storage_Adapter::prepare();}catch(RuntimeException $e){$failed=true;}
+check($failed,'refuse preparation on nonempty legacy data');
+// Only disposable fixture tables are cleared, not production data.
+sql('DELETE FROM wp_wpvs_events');sql('DELETE FROM wp_wpvs_goals');
+check(WPVS_Storage_Adapter::prepare()['ready'],'views prepared');
+define('WPVS_STORAGE_LAB_MODE','compact');
+check(WPVS_Storage_Adapter::compact(),'explicit lab mode');
+check(WPVS_Transfer::maybe_install(),'compact schema ready');
+check(WPVS_Storage_Adapter::read_table('events')==='wp_wpvs_v2_read_events','compact view route');
+$import=new ReflectionMethod('WPVS_Transfer','insert_record');$import->setAccessible(true);
+$export=new ReflectionMethod('WPVS_Transfer','export_table');$export->setAccessible(true);
+$importRow=array_replace($goal,array('event_uid'=>hash('sha256','adapter-goal'),'visitor_key'=>str_repeat('c',64),'session_key'=>str_repeat('d',64),'goal_name'=>'tool_success'));
+check($import->invoke(null,'goals',$importRow)===1,'actual transfer insert route');
+check($import->invoke(null,'goals',$importRow)===0,'repeat transfer dedup');
+$viewRow=array_replace($live,array('event_uid'=>hash('sha256','adapter-live')));
+check(WPVS_Storage_Adapter::insert_live('events',$viewRow,array())===1,'live adapter write');
+check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_events')===0,'no legacy view writes');
+check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_goals')===0,'no legacy goal writes');
+$h=fopen('php://temp','w+b');
+check($export->invoke(null,$h,'goals',array_keys($importRow),'11111111-1111-4111-8111-111111111111'),'actual transfer export route');
+rewind($h);$lines=array();while(($line=fgets($h))!==false){$lines[]=json_decode($line,true);}fclose($h);
+check(count($lines)===2,'NDJSON count');
+check($lines[1]['type']==='goal'&&WPVS_Storage_Reports::canonical($lines[1]['data'])===WPVS_Storage_Reports::canonical($importRow),'NDJSON framing and fields');
+$from='2026-12-01';$to='2026-12-02';
+check(WPVS_Storage_Reports::canonical(WPVS_Goals::overview_top($from,$to))===WPVS_Storage_Reports::canonical(WPVS_Storage_Adapter::reader()->goals($from,$to)),'dashboard goal routing');
+check((int)array_sum(array_column(WPVS_Goals::overview($from,$to),'hits'))===2,'goal detail via view');
+check(WPVS_Storage_Reports::canonical(WPVS_Traffic::query($from,$to))===WPVS_Storage_Reports::canonical(WPVS_Storage_Adapter::reader()->traffic($from,$to)),'traffic route');
+check(WPVS_Storage_Reports::canonical(WPVS_Virtual_Goals::report($rule,$from,$to))===WPVS_Storage_Reports::canonical(WPVS_Storage_Adapter::reader()->virtual($rule,$from,$to)),'virtual goal route');
+$summary=new ReflectionMethod('WPVS_Admin','summary');$summary->setAccessible(true);
+check((int)$summary->invoke(null,$from,$to)['views']===(int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_events'),'dashboard summary route');
+$dir=sys_get_temp_dir().'/wpvs-adapter-'.bin2hex(random_bytes(6));mkdir($dir,0700);
+try{
+    $path=WPVS_Analytics_Export::build($dir,$from,$to,true,true);
+    $z=new ZipArchive();check($z->open($path)===true,'compact analytics archive');
+    $rowCsv=str_getcsv(explode("\n",trim($z->getFromName('period.csv')))[1],',','"','');
+    check((int)$rowCsv[0]===(int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_events'),'compact analytics counts');$z->close();
+}finally{foreach(glob($dir.'/*') as $file){unlink($file);}rmdir($dir);}
+check(count(WPVS_Storage_Adapter::storage_tables())===10,'physical storage diagnostic tables');
+check(WPVS_Storage_Adapter::cleanup('goals','2026-12-02',1)===1,'cleanup route');
+$GLOBALS['options'][WPVS_Storage_Adapter::OPTION]='initializing';
+check(WPVS_Storage_Adapter::insert_live('events',$viewRow,array())===false,'fail closed');
+check(!WPVS_Transfer::maybe_install(),'no legacy install fallback');
+check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_events')===0,'legacy remains empty');
+$GLOBALS['options'][WPVS_Storage_Adapter::OPTION]='ready';
+echo "OK: compact adapter routing, preparation guard, NDJSON, dashboard, analytics ZIP, cleanup and fail-closed behavior\n";
