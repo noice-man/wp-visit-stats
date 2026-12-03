@@ -41,15 +41,23 @@ class Forms(HTMLParser):
         self.fields = None
         self.forms = []
         self.report = None
+        self.options = []
+        self.select = None
     def handle_starttag(self, tag, attrs):
         d = dict(attrs)
         if tag == "div" and d.get("id") == "wpvs-dashboard-report":
             self.report = d
+        if tag == "select":
+            self.select = d.get("name")
+        if tag == "option" and self.select == "steps[]" and d.get("value"):
+            self.options.append(d["value"])
         if tag == "form":
             self.fields = {}
         if tag == "input" and self.fields is not None and d.get("name"):
             self.fields[d["name"]] = d.get("value", "")
     def handle_endtag(self, tag):
+        if tag == "select":
+            self.select = None
         if tag == "form" and self.fields is not None:
             self.forms.append(self.fields)
             self.fields = None
@@ -92,7 +100,7 @@ def admin():
 
 def page(c, name):
     status, body, _ = call(c, "/wp-admin/admin.php?page=" + name)
-    check(status == 200 and b"wpvs-wrap" in body, "admin page " + name)
+    check(status == 200 and b'class="wrap' in body, "admin page " + name)
     return body
 
 def multipart(fields, content):
@@ -109,6 +117,16 @@ def compact():
     c = admin()
     for name in ["wp-visit-stats-goals","wp-visit-stats-virtual-goals","wp-visit-stats-funnels","wp-visit-stats-settings"]:
         page(c,name)
+    for name, value in [("CI Start", "start"), ("CI Success", "success")]:
+        form = page(c, "wp-visit-stats-virtual-goals")
+        status, result, _ = call(c, "/wp-admin/admin-post.php", {"action":"wpvs_save_virtual_goal","_wpnonce":nonce(form,"wpvs_save_virtual_goal"),"operation":"save","id":"","name":name,"logic":"all","conditions[0][op]":"contains","conditions[0][value]":value,"source":"","counter_id":"","path":""})
+        check(status == 200 and name.encode() in result, "create virtual goal via HTTP")
+    form = page(c, "wp-visit-stats-funnels")
+    ids = list(dict.fromkeys(parse(form).options))
+    check(len(ids)==2, "funnel choices")
+    fields = [("action","wpvs_save_funnel"),("_wpnonce",nonce(form,"wpvs_save_funnel")),("operation","save"),("id",""),("name","CI Funnel"),("metric","hits"),("pinned","1"),("steps[]",ids[0]),("steps[]",ids[1])]
+    status, result, _ = call(c,"/wp-admin/admin-post.php",fields)
+    check(status==200 and b"CI Funnel" in result,"save pinned funnel")
     body = page(c, "wp-visit-stats")
     d = parse(body).report
     check(d is not None, "dashboard container")
@@ -116,6 +134,7 @@ def compact():
     status, result, _ = call(c, "/wp-admin/admin-ajax.php?"+q)
     check(status == 200 and json.loads(result)["success"], "actual dashboard AJAX")
     check("wpvs-chart" in json.loads(result)["data"]["html"], "dashboard chart")
+    check("CI Funnel" in json.loads(result)["data"]["html"] and "CI Start" in json.loads(result)["data"]["html"], "pinned funnel rendered")
     # Unauthorized administrator endpoints must not expose statistics.
     status, _, _ = call(client(), "/wp-admin/admin-ajax.php?"+q)
     check(status != 200, "anonymous dashboard denied")

@@ -65,7 +65,7 @@ jobs:
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           python3 tests/wordpress/http-acceptance.py baseline
-          wp --path="$WPVS_ROOT" eval-file tests/wordpress/acceptance.php baseline
+          wp --path="$WPVS_ROOT" eval-file "$GITHUB_WORKSPACE/tests/wordpress/acceptance.php" baseline
       - name: Replace plugin code and migrate using actual wpdb
         run: |
           set -euo pipefail
@@ -76,7 +76,7 @@ jobs:
           wp --path="$WPVS_ROOT" config set WPVS_STORAGE_LAB_ADMIN true --raw
           wp --path="$WPVS_ROOT" config set WPVS_STORAGE_LAB_CUTOVER true --raw
           wp --path="$WPVS_ROOT" config set WPVS_STORAGE_LAB_CRON true --raw
-          wp --path="$WPVS_ROOT" eval-file tests/wordpress/acceptance.php migrate
+          wp --path="$WPVS_ROOT" eval-file "$GITHUB_WORKSPACE/tests/wordpress/acceptance.php" migrate
       - name: Compact HTTP endpoints, dashboard and downloads
         run: |
           set -euo pipefail
@@ -84,9 +84,9 @@ jobs:
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           python3 tests/wordpress/http-acceptance.py compact
-          wp --path="$WPVS_ROOT" eval-file tests/wordpress/acceptance.php compact
+          wp --path="$WPVS_ROOT" eval-file "$GITHUB_WORKSPACE/tests/wordpress/acceptance.php" compact
           wp --path="$WPVS_ROOT" cron event run wpvs_v2_lab_tick
-          wp --path="$WPVS_ROOT" eval-file tests/wordpress/acceptance.php rollback
+          wp --path="$WPVS_ROOT" eval-file "$GITHUB_WORKSPACE/tests/wordpress/acceptance.php" rollback
       - name: Verify HTTP writes after rollback
         run: |
           set -euo pipefail
@@ -94,7 +94,7 @@ jobs:
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           python3 tests/wordpress/http-acceptance.py rollback
-          wp --path="$WPVS_ROOT" eval-file tests/wordpress/acceptance.php final
+          wp --path="$WPVS_ROOT" eval-file "$GITHUB_WORKSPACE/tests/wordpress/acceptance.php" final
       - name: Check PHP diagnostics
         if: always()
         run: |

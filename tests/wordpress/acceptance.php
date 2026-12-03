@@ -1,6 +1,13 @@
 <?php
 // Executed exclusively by WP-CLI against the isolated CI WordPress installation.
-if (!defined('WP_CLI')||!WP_CLI||!defined('WPVS_CI_ACCEPTANCE')||WPVS_CI_ACCEPTANCE!==true||DB_NAME!=='wpvs'||rtrim((string)get_option('home'),'/')!=='http://127.0.0.1:8098'||!getenv('WPVS_ROOT')||realpath(ABSPATH)!==realpath(getenv('WPVS_ROOT'))) {throw new RuntimeException('Dedicated WordPress acceptance site required');}
+$guard=array(
+    'cli'=>defined('WP_CLI')&&(bool)WP_CLI,
+    'marker'=>defined('WPVS_CI_ACCEPTANCE')&&WPVS_CI_ACCEPTANCE===true,
+    'database'=>defined('DB_NAME')&&DB_NAME==='wpvs',
+    'local_home'=>function_exists('get_option')&&parse_url((string)get_option('home'),PHP_URL_HOST)==='127.0.0.1',
+    'root'=>defined('ABSPATH')&&getenv('WPVS_ROOT')&&realpath(ABSPATH)===realpath(getenv('WPVS_ROOT'))
+);
+if (in_array(false,$guard,true)) {throw new RuntimeException('Dedicated WordPress acceptance site required: '.json_encode($guard));}
 function expect($ok,$msg){if(!$ok){throw new RuntimeException($msg);}}
 function count_table($name){global $wpdb;$n=$wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->prefix}{$name}");expect(!$wpdb->last_error,'count query');return (int)$n;}
 $stage=$args[0]??'';
@@ -31,6 +38,9 @@ switch($stage){
         expect(WPVS_Storage_Adapter::compact(),'compact persisted across requests');
         expect(count_table('wpvs_events')===1&&count_table('wpvs_goals')===2,'legacy remains unchanged');
         expect(count_table('wpvs_v2_events')===2&&count_table('wpvs_v2_goals')===4,'compact HTTP writes and dedup import');
+        $rules=WPVS_Virtual_Goals::all();$funnels=WPVS_Funnels::all();expect(count($rules)===2&&count($funnels)===1,'admin saved rules');
+        $day=wp_date('Y-m-d');$report=WPVS_Funnels::report(reset($funnels),$rules,$day,$day);
+        expect(array_column($report['steps'],'count')===array(2,2),'funnel exact counts');
         break;
     case 'rollback':
         $status=get_option(WPVS_Storage_Worker::STATUS,array());
