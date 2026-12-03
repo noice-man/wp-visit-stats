@@ -114,6 +114,44 @@ final class WPVS_Storage_Online {
             return array('processed'=>$n,'pending'=>(int)self::scalar("SELECT COUNT(*) FROM {$queue} WHERE kind=%s",array($kind)));
         });
     }
+    /** Rebuild only dirty dates under the same advisory lock as shadow reconciliation. */
+    public static function rollup($limit=7) {
+        return self::lock(function()use($limit){
+            $state=self::state();
+            foreach(array('events','goals') as $kind) {
+                if (empty($state['tables'][$kind]['done'])) {throw new RuntimeException('Complete both backfills before building rollups.');}
+            }
+            $queue=self::table('change_queue');$dirty=self::table('dirty_days');
+            if ((int)self::scalar("SELECT EXISTS(SELECT 1 FROM {$queue})")) {throw new RuntimeException('Drain the change queue first.');}
+            WPVS_Storage_Rollups::install(true);
+            $limit=max(1,min(31,(int)$limit));
+            $days=array_column(self::rows("SELECT local_day FROM {$dirty} ORDER BY local_day LIMIT {$limit}"),'local_day');
+            $built=array();
+            foreach($days as $day) {
+                if ((int)self::scalar("SELECT EXISTS(SELECT 1 FROM {$queue})")) {break;}
+                WPVS_Storage_Rollups::build_day($day,true);$built[]=$day;
+            }
+            return array('built_days'=>$built,'dirty_days'=>(int)self::scalar("SELECT COUNT(*) FROM {$dirty}"),'pending'=>(int)self::scalar("SELECT COUNT(*) FROM {$queue}"));
+        });
+    }
+    /** Bounded full-row comparison, only with external writers quiesced. */
+    public static function verify($kind,$cursor='0',$limit=1000) {
+        return self::lock(function()use($kind,$cursor,$limit){
+            $src=self::source($kind);$target=self::table($kind);$state=self::state();$queue=self::table('change_queue');
+            foreach(array('events','goals') as $k) {
+                if (empty($state['tables'][$k]['done'])) {throw new RuntimeException('Backfill incomplete');}
+            }
+            if (!preg_match('/^(0|[1-9][0-9]{0,19})$/D',(string)$cursor)) {throw new InvalidArgumentException('Invalid cursor');}
+            if ((int)self::scalar("SELECT EXISTS(SELECT 1 FROM {$queue})")) {throw new RuntimeException('Drain changes before verification');}
+            $limit=self::limit($limit);
+            // Merge bounded primary-key scans, including shadow-only rows.
+            $sql="SELECT id FROM ((SELECT id FROM {$src} WHERE id>CAST(%s AS UNSIGNED) ORDER BY id LIMIT {$limit}) UNION (SELECT id FROM {$target} WHERE id>CAST(%s AS UNSIGNED) ORDER BY id LIMIT {$limit})) u ORDER BY id LIMIT {$limit}";
+            $ids=array_column(self::rows($sql,array((string)$cursor,(string)$cursor)),'id');
+            if ($ids) {WPVS_Storage_V2::verify_ids($kind,$ids);}
+            if ((int)self::scalar("SELECT EXISTS(SELECT 1 FROM {$queue})")) {throw new RuntimeException('Source changed during verification');}
+            return array('cursor'=>$ids?(string)end($ids):(string)$cursor,'checked'=>count($ids),'done'=>count($ids)<$limit,'mismatches'=>0,'note'=>'Writers must remain stopped throughout all verification batches; not a cutover certificate.');
+        });
+    }
     public static function status() {
         return self::lock(function(){
             $state=self::state();$queue=self::table('change_queue');
@@ -143,9 +181,13 @@ final class WPVS_Storage_Online {
                     case 'init':$r=self::init();break;
                     case 'backfill':$r=self::backfill($args[1]??'',(int)($assoc['limit']??250));break;
                     case 'drain':$r=self::drain($args[1]??'',(int)($assoc['limit']??250));break;
+                    case 'rollup':$r=self::rollup((int)($assoc['limit-days']??7));break;
+                    case 'verify':
+                        if (empty($assoc['writers-stopped'])) {throw new RuntimeException('Stop all source writers first and pass --writers-stopped.');}
+                        $r=self::verify($args[1]??'',(string)($assoc['cursor']??'0'),(int)($assoc['limit']??1000));break;
                     case 'status':$r=self::status();break;
                     case 'abort':$r=self::abort_capture();break;
-                    default:throw new RuntimeException('Use init, backfill events|goals, drain events|goals, status, abort.');
+                    default:throw new RuntimeException('Use init, backfill events|goals, drain events|goals, rollup, verify events|goals, status, abort.');
                 }
                 WP_CLI::log(wp_json_encode($r,JSON_PRETTY_PRINT));
             } catch(Throwable $e) {WP_CLI::error($e->getMessage());}

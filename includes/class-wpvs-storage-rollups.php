@@ -10,7 +10,7 @@ final class WPVS_Storage_Rollups {
     const VERSION='1';
     public static function table($suffix) {
         global $wpdb;
-        if (!in_array($suffix,array('day_summary','day_sessions','day_goals','day_sources','day_agents','events','goals','visitors','sessions'),true)) {throw new InvalidArgumentException('Invalid rollup table');}
+        if (!in_array($suffix,array('day_summary','day_sessions','day_goals','day_sources','day_agents','events','goals','visitors','sessions','change_queue','dirty_days'),true)) {throw new InvalidArgumentException('Invalid rollup table');}
         return $wpdb->prefix.'wpvs_v2_'.$suffix;
     }
     private static function query($sql,$args=array()) {
@@ -25,8 +25,14 @@ final class WPVS_Storage_Rollups {
         if ($wpdb->last_error) {throw new RuntimeException('Rollup query failed: '.$wpdb->last_error);}
         return $r;
     }
-    private static function assert_copy() {
-        $state=get_option(WPVS_Storage_V2::STATE,array());
+    private static function assert_copy($online=false) {
+        if ($online) {
+            $state=get_option('wpvs_v2_online_state',array());
+            if (($state['phase']??'')!=='capturing') {throw new RuntimeException('Online laboratory not active');}
+        } else {
+            if (get_option('wpvs_v2_online_state',false)!==false) {throw new RuntimeException('Use the serialized online rollup worker.');}
+            $state=get_option(WPVS_Storage_V2::STATE,array());
+        }
         foreach(array('events','goals') as $kind) {
             if (empty($state['tables'][$kind]['done'])) {throw new RuntimeException('Complete the frozen-copy migration and verification first.');}
         }
@@ -43,8 +49,8 @@ final class WPVS_Storage_Rollups {
         }
         return $out;
     }
-    public static function install() {
-        self::assert_copy();
+    public static function install($online=false) {
+        self::assert_copy($online);
         $version=get_option(self::OPTION,false);
         if ($version!==false && $version!==self::VERSION) {throw new RuntimeException('Unsupported rollup version');}
         foreach(self::schema() as $ddl) {self::query($ddl);}
@@ -56,8 +62,8 @@ final class WPVS_Storage_Rollups {
         if (!$d||$d->format('Y-m-d')!==$date) {throw new InvalidArgumentException('Invalid day');}
         return $d;
     }
-    public static function build_day($day) {
-        self::date($day);self::assert_copy();
+    public static function build_day($day,$online=false) {
+        self::date($day);self::assert_copy($online);
         if (get_option(self::OPTION,false)!==self::VERSION) {throw new RuntimeException('Initialize rollups first.');}
         $events=self::table('events');$goals=self::table('goals');$v=self::table('visitors');$s=self::table('sessions');
         $summary=self::table('day_summary');$sessions=self::table('day_sessions');
@@ -73,6 +79,7 @@ final class WPVS_Storage_Rollups {
             self::query("INSERT INTO {$sessions} (local_day,identity_key,first_created,first_id) SELECT e.local_day,f.identity_key,e.created_at,e.id FROM ({$first}) f JOIN {$events} e ON e.id=f.first_id",array($day));
             // A marker is written even when a day has zero events.
             self::query("INSERT INTO {$summary} (local_day,views,visitors,sessions) SELECT %s,COUNT(*),COUNT(DISTINCT COALESCE(v.portable,v.hash)),COUNT(DISTINCT COALESCE(s.portable,s.hash)) FROM {$events} e JOIN {$v} v ON v.id=e.visitor_id JOIN {$s} s ON s.id=e.session_id WHERE e.local_day=%s",array($day,$day));
+            if ($online) {self::query('DELETE FROM '.self::table('dirty_days').' WHERE local_day=%s',array($day));}
             self::query('COMMIT');
         } catch(Throwable $e) {self::query('ROLLBACK');throw $e;}
         return array('day'=>$day,'built'=>true);
@@ -81,6 +88,13 @@ final class WPVS_Storage_Rollups {
         if (get_option(self::OPTION,false)!==self::VERSION) {return false;}
         $a=self::date($from);$b=self::date($to);
         if ($a>$b) {return false;}
+        $online=get_option('wpvs_v2_online_state',false);
+        if ($online!==false) {
+            if (($online['phase']??'')!=='capturing'||empty($online['tables']['events']['done'])||empty($online['tables']['goals']['done'])) {return false;}
+            // Conservative global queue guard: queued rows may affect a date not yet marked dirty.
+            if ((int)self::scalar('SELECT EXISTS(SELECT 1 FROM '.self::table('change_queue').')')) {return false;}
+            if ((int)self::scalar('SELECT EXISTS(SELECT 1 FROM '.self::table('dirty_days').' WHERE local_day BETWEEN %s AND %s)',array($from,$to))) {return false;}
+        }
         $count=(int)self::scalar('SELECT COUNT(*) FROM '.self::table('day_summary').' WHERE local_day BETWEEN %s AND %s',array($from,$to));
         return $count===$a->diff($b)->days+1;
     }

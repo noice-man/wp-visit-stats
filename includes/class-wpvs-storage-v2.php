@@ -167,6 +167,13 @@ final class WPVS_Storage_V2 {
      * source locks, shadow changes and dirty dates commit in one transaction.
      * Lock conflicts roll back the entire batch; never acknowledge on failure.
      */
+    public static function verify_ids($kind,$ids) {
+        if (!$ids||count($ids)>10000) {throw new InvalidArgumentException('Invalid verify batch');}
+        foreach($ids as $id) {if (!preg_match('/^[1-9][0-9]{0,19}$/D',(string)$id)) {throw new InvalidArgumentException('Invalid row ID');}}
+        $list=implode(',',array_unique($ids));
+        $bad=self::compare_rows($kind,"r.id IN ({$list})","n.id IN ({$list})");
+        if ($bad) {throw new RuntimeException('Online verification mismatch: '.$bad.' rows');}
+    }
     public static function reconcile($kind,$ids,$consume=false) {
         $src=self::source($kind);$target=self::table($kind);
         if (!$ids||count($ids)>10000) {throw new InvalidArgumentException('Invalid reconcile batch');}

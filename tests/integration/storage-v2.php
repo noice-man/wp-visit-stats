@@ -223,7 +223,30 @@ check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_change_queue WHERE ki
 check($wpdb->get_var("SELECT visitor_id FROM wp_wpvs_v2_goals WHERE id=2")===$before,'failed batch shadow intact');
 sql("UPDATE wp_wpvs_goals SET visitor_hash=REPEAT('b',64) WHERE id=2");
 check(WPVS_Storage_Online::drain('goals',10)['pending']===0,'retry succeeds after correction');
+// Final quiesced comparison (including shadow-only rows).
+foreach(array('events','goals') as $kind){
+    $cursor='0';do{$v=WPVS_Storage_Online::verify($kind,$cursor,2);$cursor=$v['cursor'];}while(!$v['done']);
+}
+sql("INSERT INTO wp_wpvs_v2_events SELECT 99,UNHEX(REPEAT('9',64)),created_at,local_day,visitor_id,session_id,page_id,source_id,agent_id FROM wp_wpvs_v2_events WHERE id=1");
+$failed=false;try{WPVS_Storage_Online::verify('events','98',10);}catch(RuntimeException $e){$failed=true;}
+check($failed,'shadow-only row detected');sql("DELETE FROM wp_wpvs_v2_events WHERE id=99");
+// Bounded dirty-day worker and conservative readiness after source edits.
+$batch=WPVS_Storage_Online::rollup(1);check(count($batch['built_days'])===1&&$batch['dirty_days']>0,'bounded rollup');
+do{$batch=WPVS_Storage_Online::rollup(7);}while($batch['dirty_days']>0);
+check(WPVS_Storage_Rollups::ready('2026-12-01','2026-12-02'),'clean rollup coverage');
+sql("UPDATE wp_wpvs_events SET ref_domain='google.com' WHERE id=1");
+check(!WPVS_Storage_Rollups::ready('2026-12-01','2026-12-02'),'pending queue blocks rollup use globally');
+$failed=false;try{WPVS_Storage_Online::rollup(1);}catch(RuntimeException $e){$failed=true;}
+check($failed,'rollup refuses pending changes');
+WPVS_Storage_Online::drain('events',10);
+check(!WPVS_Storage_Rollups::ready('2026-12-04','2026-12-04'),'dirty day invalidated after drain');
+check(WPVS_Storage_Rollups::ready('2026-12-01','2026-12-02'),'unchanged days remain ready');
+$batch=WPVS_Storage_Online::rollup(7);
+check($batch['built_days']===array('2026-12-04')&&$batch['dirty_days']===0,'rebuild only changed day');
+$roll=new WPVS_Storage_Reports(true,true);
+check(WPVS_Storage_Reports::canonical($old->traffic('2026-12-04','2026-12-04'))===WPVS_Storage_Reports::canonical($roll->traffic('2026-12-04','2026-12-04')),'updated traffic rollup parity');
 check(WPVS_Storage_Online::abort_capture()['phase']==='aborted','capture abort');
+check(!WPVS_Storage_Rollups::ready('2026-12-04','2026-12-04'),'aborted snapshot never ready');
 sql("UPDATE wp_wpvs_events SET ref_domain='example.test' WHERE id=1");
 check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_change_queue")===0,'no writes after abort');
 echo "OK: online trigger journal, rollback, interleaved DML, high-water catchup, dirty dates, report parity, retry and abort\n";
