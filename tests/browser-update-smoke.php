@@ -34,16 +34,19 @@ function get_file_data($path,$headers,$context=''){
 }
 require dirname(__DIR__).'/includes/wpr-updates-client.php';
 $main=dirname(__DIR__).'/wp-visit-stats.php';
+$current=get_file_data($main,array('version'=>'Version'))['version'];
+if (!$current) {throw new Exception('Plugin version missing');}
+$next=$current.'.1';
 if(WPR_Updates_Client_V2::register($main,array('slug'=>'wp-visit-stats','server'=>'https://xn----ctbgf6biedka.xn--p1ai','telemetry'=>true))!==true){throw new Exception('SDK failed register');}
 $state=(object)array('response'=>array(),'no_update'=>array());
 foreach($GLOBALS['filters']['site_transient_update_plugins'] as $handler){$state=$handler($state);}
 $key='wp-visit-stats/wp-visit-stats.php';
 $marked=$state->no_update[$key]??null;
-if(!$marked || $marked->new_version!=='1.1.0' || $marked->slug!=='wp-visit-stats') {throw new Exception('SDK no_update support missing');}
+if(!$marked || $marked->new_version!==$current || $marked->slug!=='wp-visit-stats') {throw new Exception('SDK no_update support missing');}
 if(property_exists($marked,'autoupdate')){throw new Exception('SDK forced automatic updates');}
-$already=(object)array('response'=>array($key=>(object)array('new_version'=>'1.1.0')),'no_update'=>array());
+$already=(object)array('response'=>array($key=>(object)array('new_version'=>$next)),'no_update'=>array());
 foreach($GLOBALS['filters']['site_transient_update_plugins'] as $handler){$already=$handler($already);}
-if(isset($already->no_update[$key]) || $already->response[$key]->new_version!=='1.1.0'){throw new Exception('Real update got replaced by local no_update');}
+if(isset($already->no_update[$key]) || $already->response[$key]->new_version!==$next){throw new Exception('Real update got replaced by local no_update');}
 $state2=(object)array('response'=>array(),'no_update'=>array());
 foreach($GLOBALS['filters']['pre_set_site_transient_update_plugins'] as $handler){$state2=$handler($state2);}
 if(empty($state2->no_update[$key])){throw new Exception('Pre-set transient not marked');}
