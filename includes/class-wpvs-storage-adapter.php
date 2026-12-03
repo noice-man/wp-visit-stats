@@ -45,7 +45,7 @@ final class WPVS_Storage_Adapter {
         global $wpdb;
         try {self::assert_writable();}catch(Throwable $e){return false;}
         if (!self::compact()) {return $wpdb->query($wpdb->prepare('DELETE FROM '.self::legacy($k).' WHERE local_day < %s LIMIT %d',$before,$limit));}
-        try {self::assert_ready();return WPVS_Storage_Writer::cleanup($k,$before,$limit);}
+        try {self::assert_ready();return class_exists('WPVS_Storage_Archive')?WPVS_Storage_Archive::cleanup($k,$before,$limit):WPVS_Storage_Writer::cleanup($k,$before,$limit);}
         catch(Throwable $e) {error_log('WPVS compact lab: cleanup failed');return false;}
     }
     private static $read_snapshot=false;

@@ -33,6 +33,8 @@ WPVS_Storage_Online::register_cli();
 WPVS_Storage_Adapter::register_cli();
 require_once WPVS_DIR . 'includes/class-wpvs-storage-cutover.php';
 WPVS_Storage_Cutover::register_cli();
+require_once WPVS_DIR . 'includes/class-wpvs-storage-archive.php';
+WPVS_Storage_Archive::register_cli();
 require_once WPVS_DIR . 'includes/class-wpvs-storage-worker.php';
 WPVS_Storage_Worker::register_cli();
 WPVS_Storage_Worker::boot();
