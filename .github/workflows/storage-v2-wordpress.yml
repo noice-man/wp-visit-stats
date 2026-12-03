@@ -55,6 +55,12 @@ jobs:
           mkdir -p "$root/wp-content/mu-plugins" "$root/wp-content/plugins/wp-visit-stats"
           cp tests/wordpress/disable-external.php "$root/wp-content/mu-plugins/wpvs-ci.php"
           wp --path="$root" core install --url=http://127.0.0.1:8098 --title=WPVS-CI --admin_user=wpvsadmin --admin_password='isolated-test-password' --admin_email=wpvs@example.test --skip-email
+          # Pin both canonical addresses; CLI auto-detection can include the
+          # temporary installation directory, which breaks login and cookie paths.
+          wp --path="$root" option update home http://127.0.0.1:8098
+          wp --path="$root" option update siteurl http://127.0.0.1:8098
+          wp --path="$root" config set WP_HOME http://127.0.0.1:8098
+          wp --path="$root" config set WP_SITEURL http://127.0.0.1:8098
           git archive cce52afc942c8150289378547abe538163acd5b5 | tar -x -C "$root/wp-content/plugins/wp-visit-stats"
           wp --path="$root" plugin activate wp-visit-stats
           echo "WPVS_ROOT=$root" >> "$GITHUB_ENV"
@@ -86,6 +92,9 @@ jobs:
           python3 tests/wordpress/http-acceptance.py compact
           wp --path="$WPVS_ROOT" eval-file "$GITHUB_WORKSPACE/tests/wordpress/acceptance.php" compact
           wp --path="$WPVS_ROOT" cron event run wpvs_v2_lab_tick
+          kill "$server"
+          wait "$server" || true
+          trap - EXIT
           wp --path="$WPVS_ROOT" eval-file "$GITHUB_WORKSPACE/tests/wordpress/acceptance.php" rollback
       - name: Verify HTTP writes after rollback
         run: |
