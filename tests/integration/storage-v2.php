@@ -183,10 +183,33 @@ foreach(array_keys(WPVS_Storage_Rollups::schema()) as $suffix){sql('DROP TABLE w
 foreach(array_keys(WPVS_Storage_V2::schema()) as $suffix){sql('DROP TABLE wp_wpvs_v2_'.$suffix);}
 unset($GLOBALS['options'][WPVS_Storage_V2::STATE],$GLOBALS['options'][WPVS_Storage_Rollups::OPTION]);
 require dirname(__DIR__,2).'/includes/class-wpvs-storage-online.php';
-$state=WPVS_Storage_Online::init();
+require_once dirname(__DIR__,2).'/includes/class-wpvs-migration-admin.php';
+require_once dirname(__DIR__,2).'/includes/class-wpvs-storage-worker.php';
+check(!WPVS_Migration_Admin::enabled(),'wizard disabled by default');
+$failed=false;try{WPVS_Migration_Admin::dispatch('start',true);}catch(RuntimeException $e){$failed=true;}
+check($failed,'wizard opt-in guard');
+define('WPVS_STORAGE_LAB_ADMIN',true);
+check(WPVS_Migration_Admin::enabled(),'explicit wizard enable');
+$pre=WPVS_Migration_Admin::preflight();
+check($pre['can_init']&&$pre['engines_ok']&&$pre['family_ok'],'compatible clean source');
+check(count($pre['legacy'])===2&&$pre['compact']===array(),'initial sizes');
+check($pre['db_free_bytes']===null&&!$pre['privileges_verified'],'unknown free space and grants not invented');
+check(WPVS_Migration_Admin::progress(array('cursor'=>'2','max_id'=>'7','done'=>false))===28.6,'ID range progress');
+$failed=false;try{WPVS_Migration_Admin::dispatch('start');}catch(RuntimeException $e){$failed=true;}
+check($failed,'explicit backup/space acknowledgment required');
+$state=WPVS_Migration_Admin::dispatch('start',true);
+check(!WPVS_Migration_Admin::preflight()['can_init'],'no duplicate initialization');
 check($state['tables']['events']['max_id']==='7','online high water');
 check(WPVS_Storage_Online::backfill('events',2)['cursor']==='2','bounded backfill');
 check(WPVS_Storage_Online::backfill('goals',2)['cursor']==='2','bounded goals backfill');
+check(WPVS_Migration_Admin::dispatch('pause')['paused'],'pause via wizard');
+$paused=WPVS_Storage_Worker::tick();
+check(!empty($paused['paused'])&&$paused['ok'],'automatic worker respects pause');
+$failed=false;try{WPVS_Storage_Online::backfill('events',2);}catch(RuntimeException $e){$failed=true;}
+check($failed,'manual backfill blocked while paused');
+sql("UPDATE wp_wpvs_events SET ref_domain='google.com' WHERE id=1");
+check(WPVS_Storage_Online::status()['tables']['events']['pending']===1,'capture stays active during pause');
+check(!WPVS_Migration_Admin::dispatch('resume')['paused'],'resume via wizard');
 // Interleave writes before, during and after backfill.
 sql("UPDATE wp_wpvs_events SET ref_domain='bing.com',local_day='2026-12-04' WHERE id=1");
 sql("UPDATE wp_wpvs_goals SET goal_name='tool_error',counter_id=444 WHERE id=2");
@@ -245,7 +268,27 @@ $batch=WPVS_Storage_Online::rollup(7);
 check($batch['built_days']===array('2026-12-04')&&$batch['dirty_days']===0,'rebuild only changed day');
 $roll=new WPVS_Storage_Reports(true,true);
 check(WPVS_Storage_Reports::canonical($old->traffic('2026-12-04','2026-12-04'))===WPVS_Storage_Reports::canonical($roll->traffic('2026-12-04','2026-12-04')),'updated traffic rollup parity');
-check(WPVS_Storage_Online::abort_capture()['phase']==='aborted','capture abort');
+check(WPVS_Migration_Admin::dispatch('pause')['paused'],'pause before verification');
+$failed=false;try{WPVS_Migration_Admin::dispatch('verify_events');}catch(RuntimeException $e){$failed=true;}
+check($failed,'writer stop confirmation required');
+$v=WPVS_Storage_Online::verify_next('events',false,2);
+check($v['checked_total']===2&&!$v['done'],'persist verification chunk');
+do{$v=WPVS_Storage_Online::verify_next('events',false,2);}while(!$v['done']);
+check($v['checked_total']===(int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_events'),'all views checked once');
+$v=WPVS_Migration_Admin::dispatch('verify_goals',false,true);
+check($v['done']&&$v['checked_total']===(int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_goals'),'wizard goal verification');
+check(count(WPVS_Storage_Online::status()['verification'])===2,'stored progress visible');
+sql("UPDATE wp_wpvs_events SET ref_domain='bing.com' WHERE id=1");
+check(WPVS_Storage_Online::status()['verification']===array(),'new capture invalidates progress');
+$failed=false;try{WPVS_Migration_Admin::dispatch('verify_events',false,true);}catch(RuntimeException $e){$failed=true;}
+check($failed,'verification refuses new changes');
+check(!WPVS_Migration_Admin::dispatch('resume')['paused'],'resume for catchup');
+WPVS_Storage_Online::drain('events',10);
+check(WPVS_Storage_Online::status()['verification']===array(),'verification reset after resume');
+$failed=false;try{WPVS_Migration_Admin::dispatch('abort');}catch(RuntimeException $e){$failed=true;}
+check($failed,'abort confirmation required');
+check(WPVS_Migration_Admin::dispatch('abort',true)['phase']==='aborted','capture abort');
+echo "OK: wizard preflight, explicit confirmation, pause/resume, persistent verification and invalidation\n";
 check(!WPVS_Storage_Rollups::ready('2026-12-04','2026-12-04'),'aborted snapshot never ready');
 sql("UPDATE wp_wpvs_events SET ref_domain='example.test' WHERE id=1");
 check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_change_queue")===0,'no writes after abort');
@@ -355,7 +398,7 @@ $GLOBALS['options'][WPVS_Storage_Adapter::OPTION]='ready';
 echo "OK: compact adapter routing, preparation guard, NDJSON, dashboard, analytics ZIP, cleanup and fail-closed behavior\n";
 
 // The direct worker handles one small identity batch and one dirty date per tick.
-require dirname(__DIR__,2).'/includes/class-wpvs-storage-worker.php';
+require_once dirname(__DIR__,2).'/includes/class-wpvs-storage-worker.php';
 check(!WPVS_Storage_Rollups::ready($from,$to),'rollups unavailable before worker');
 for($i=0;$i<15;$i++){
     $tick=WPVS_Storage_Worker::tick();

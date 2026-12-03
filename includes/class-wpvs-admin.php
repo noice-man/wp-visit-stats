@@ -1,6 +1,7 @@
 <?php
 if (!defined('ABSPATH')) { exit; }
 require_once __DIR__.'/class-wpvs-storage-adapter.php';
+require_once __DIR__.'/class-wpvs-migration-admin.php';
 final class WPVS_Admin {
     private static $counts=array();
     private static $counts_loaded=false;
