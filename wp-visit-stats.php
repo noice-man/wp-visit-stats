@@ -24,6 +24,7 @@ require_once WPVS_DIR . 'includes/class-wpvs-virtual-goals.php';
 require_once WPVS_DIR . 'includes/class-wpvs-funnels.php';
 require_once WPVS_DIR . 'includes/class-wpvs-analytics-export.php';
 require_once WPVS_DIR . 'includes/class-wpvs-storage-v2.php';
+require_once WPVS_DIR . 'includes/class-wpvs-storage-rollups.php';
 require_once WPVS_DIR . 'includes/class-wpvs-storage-reports.php';
 WPVS_Storage_V2::register_cli();
 require_once WPVS_DIR . 'includes/class-wpvs-transfer.php';

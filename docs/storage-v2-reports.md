@@ -13,3 +13,7 @@ The command compares summary, daily, pages, raw goals, traffic, recent, four bre
 The benchmark reports equality and separate query wall times, not raw data. It is not a full integrity verification or a reliable performance SLA: repeat with multiple date ranges and note cache warmth. It requires the legacy schema for text collation metadata and the verified shadow data. Do not use on a live or concurrently modified source.
 
 Still pending: precomputed rollups, exact unique sets at arbitrary date ranges, production writer/import/retention, online migration catch-up, cutover/rollback and full-scale MySQL benchmarking.
+
+## Prepared daily facts
+
+After verifying a frozen clone, run `wp wpvs storage-lab rollup --frozen-copy --from=2026-10-11 --to=2026-12-03 --limit-days=7`. Repeat with the returned `next_from` until `done=true`. Each day is transactionally replaced. Summary includes explicit zero-activity coverage markers; partial coverage falls back to raw compact queries. The benchmark adds rollup timings and equality checks when every requested day is ready. Daily facts accelerate daily trends, goal ranking, device/browser/referrer/UTM breakdowns, and first-hit traffic attribution. Overall distincts, goal distincts, and virtual/funnel reports still query compact event rows. The daily session facts keep effective identity and first timestamp/ID, not just counts, so cross-day deduplication remains exact. Live invalidation and refresh are not implemented. Do not use this on a changing dataset.

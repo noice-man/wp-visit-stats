@@ -7,7 +7,15 @@ if (!defined('ABSPATH')) {exit;}
 final class WPVS_Storage_Reports {
     private $compact;
     private $columns=array();
-    public function __construct($compact=true) {$this->compact=(bool)$compact;}
+    private $rollups=false;
+    private $coverage=array();
+    public function __construct($compact=true,$rollups=false) {$this->compact=(bool)$compact;$this->rollups=$this->compact&&(bool)$rollups;}
+    private function ready($from,$to) {
+        if (!$this->rollups) {return false;}
+        $key=$from.':'.$to;
+        if (!array_key_exists($key,$this->coverage)) {$this->coverage[$key]=WPVS_Storage_Rollups::ready($from,$to);}
+        return $this->coverage[$key];
+    }
     private static function table($suffix) {
         global $wpdb;
         return $wpdb->prefix.'wpvs_v2_'.$suffix;
@@ -77,6 +85,9 @@ final class WPVS_Storage_Reports {
         return self::query('SELECT '.$this->metrics('views').' FROM '.$this->from('events',array('v','s')).' WHERE '.self::date_where(),array($from,$to))[0];
     }
     public function daily($from,$to) {
+        if ($this->ready($from,$to)) {
+            return self::query('SELECT local_day day,views,visitors,sessions FROM '.self::table('day_summary').' WHERE local_day BETWEEN %s AND %s AND views>0 ORDER BY local_day',array($from,$to));
+        }
         return self::query('SELECT e.local_day day,'.$this->metrics('views').' FROM '.$this->from('events',array('v','s')).' WHERE '.self::date_where().' GROUP BY e.local_day ORDER BY e.local_day',array($from,$to));
     }
     public function pages($from,$to) {
@@ -87,6 +98,10 @@ final class WPVS_Storage_Reports {
         if (!in_array($field,array('device','browser','ref_domain','utm_source'),true)) {throw new InvalidArgumentException('Invalid breakdown');}
         $col=$this->column('events',$field);
         $join=in_array($field,array('device','browser'),true)?'a':'f';
+        if ($this->ready($from,$to)) {
+            $name=$join==='a'?'agents':'sources';$fk=$join==='a'?'agent_id':'source_id';$daily=$join==='a'?'day_agents':'day_sources';
+            return self::query('SELECT '.self::label($col).' label,SUM(e.hits) views FROM '.self::table($daily).' e JOIN '.self::table($name)." {$join} ON {$join}.id=e.{$fk} WHERE ".self::date_where()." GROUP BY {$col} ORDER BY views DESC,label LIMIT 8",array($from,$to));
+        }
         return self::query('SELECT '.self::label($col).' label,COUNT(*) views FROM '.$this->from('events',array($join)).' WHERE '.self::date_where()." GROUP BY {$col} ORDER BY views DESC,label LIMIT 8",array($from,$to));
     }
     public function recent($from,$to) {
@@ -97,7 +112,11 @@ final class WPVS_Storage_Reports {
     public function goals($from,$to,$limit=12) {
         $limit=max(1,min(300,(int)$limit));
         $name=$this->column('goals','goal_name');
-        $rank=self::query('SELECT '.self::label($name).' goal_name,COUNT(*) hits FROM '.$this->from('goals',array('g')).' WHERE '.self::date_where()." GROUP BY {$name} ORDER BY hits DESC,goal_name LIMIT {$limit}",array($from,$to));
+        if ($this->ready($from,$to)) {
+            $rank=self::query('SELECT '.self::label($name).' goal_name,SUM(e.hits) hits FROM '.self::table('day_goals').' e JOIN '.self::table('names').' g ON g.id=e.name_id WHERE '.self::date_where()." GROUP BY {$name} ORDER BY hits DESC,goal_name LIMIT {$limit}",array($from,$to));
+        } else {
+            $rank=self::query('SELECT '.self::label($name).' goal_name,COUNT(*) hits FROM '.$this->from('goals',array('g')).' WHERE '.self::date_where()." GROUP BY {$name} ORDER BY hits DESC,goal_name LIMIT {$limit}",array($from,$to));
+        }
         if (!$rank) {return array();}
         $names=array_column($rank,'goal_name');
         $slots=implode(',',array_fill(0,count($names),'%s'));
@@ -109,6 +128,9 @@ final class WPVS_Storage_Reports {
         // First hit WITHIN selected period. Timestamp precedes ID; imported IDs may be out of order.
         $session=$this->identity('s');
         $first="SELECT CAST(RIGHT(MIN(CONCAT(e.created_at,LPAD(e.id,20,'0'))),20) AS UNSIGNED) first_id FROM ".$this->from('events',array('s')).' WHERE '.self::date_where()." GROUP BY {$session}";
+        if ($this->ready($from,$to)) {
+            $first="SELECT CAST(RIGHT(MIN(CONCAT(first_created,LPAD(first_id,20,'0'))),20) AS UNSIGNED) first_id FROM ".self::table('day_sessions').' WHERE local_day BETWEEN %s AND %s GROUP BY identity_key';
+        }
         $cols=array();$groups=array();
         foreach(array('ref_domain','utm_source','utm_medium') as $c) {
             $col=$this->column('events',$c);$groups[]=$col;$cols[]=self::label($col).' '.$c;
@@ -180,13 +202,18 @@ final class WPVS_Storage_Reports {
             $tasks['virtual:'.$id.':'.$kind]=function($r)use($rule,$from,$to,$kind){return $r->virtual($rule,$from,$to,$kind);};
         }}
         foreach($funnels as $id=>$f) {$tasks['funnel:'.$id]=function($r)use($f,$rules,$from,$to){return $r->funnel($f,$rules,$from,$to);};}
-        $old=new self(false);$new=new self(true);$out=array();$ok=true;
+        $old=new self(false);$new=new self(true);$roll=WPVS_Storage_Rollups::ready($from,$to)?new self(true,true):null;$out=array();$ok=true;
         foreach($tasks as $name=>$task) {
             $start=microtime(true);$a=$task($old);$old_ms=round((microtime(true)-$start)*1000,2);
             $start=microtime(true);$b=$task($new);$new_ms=round((microtime(true)-$start)*1000,2);
             $equal=self::canonical($a)===self::canonical($b);$ok=$ok&&$equal;
             $out[$name]=array('match'=>$equal,'legacy_ms'=>$old_ms,'compact_ms'=>$new_ms);
+            if ($roll!==null) {
+                $start=microtime(true);$c=$task($roll);$out[$name]['rollup_ms']=round((microtime(true)-$start)*1000,2);
+                $out[$name]['rollup_match']=self::canonical($a)===self::canonical($c);
+                $ok=$ok&&$out[$name]['rollup_match'];
+            }
         }
-        return array('from'=>$from,'to'=>$to,'all_match'=>$ok,'reports'=>$out,'note'=>'Single pass; cache warmth and query order affect timings. Frozen verified copy only.');
+        return array('from'=>$from,'to'=>$to,'all_match'=>$ok,'rollups_covered'=>$roll!==null,'reports'=>$out,'note'=>'Single pass; cache warmth and query order affect timings. Frozen verified copy only.');
     }
 }
