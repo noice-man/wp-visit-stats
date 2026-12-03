@@ -37,6 +37,7 @@ jobs:
           php tests/traffic-sources-smoke.php
           php tests/browser-update-smoke.php
           php tests/goals-smoke.php
+          php tests/virtual-goals-smoke.php
           php tests/transfer-smoke.php
           node tests/tracker-smoke.js
           test -f includes/wpr-updates-client.php
