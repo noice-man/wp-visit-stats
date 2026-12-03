@@ -1,5 +1,6 @@
 <?php
 if (!defined('ABSPATH')) { exit; }
+require_once __DIR__.'/class-wpvs-storage-adapter.php';
 final class WPVS_Admin {
     private static $counts=array();
     private static $counts_loaded=false;
@@ -80,7 +81,7 @@ final class WPVS_Admin {
     }
     /** Restores links between historical pageviews and published posts in small batches. */
     public static function repair_old_attribution() {
-        if (!current_user_can('edit_posts')) {return;}
+        if (WPVS_Storage_Adapter::compact() || !current_user_can('edit_posts')) {return;}
         // Low-bounded repair, performed before the list query so counts and sorting agree.
         $cursor=(int)get_option('wpvs_attribution_cursor_v101',PHP_INT_MAX);
         if ($cursor===0) {return;} // The existing historical scan finished.
@@ -133,7 +134,7 @@ final class WPVS_Admin {
             $args=array_merge($args,$paths,array($id));
         }
         if ($by_id) {$case.=' ELSE post_id END';}
-        $sql='SELECT '.$case.' effective_id, COUNT(*) views, COUNT(DISTINCT COALESCE(visitor_key,visitor_hash)) visitors FROM '.WPVS_Core::table().
+        $sql='SELECT '.$case.' effective_id, COUNT(*) views, COUNT(DISTINCT COALESCE(visitor_key,visitor_hash)) visitors FROM '.WPVS_Storage_Adapter::read_table('events').
             ' WHERE local_day BETWEEN %s AND %s AND (post_id IN ('.implode(',',array_fill(0,count($ids),'%d')).')';
         $args=array_merge($args,array($from,$to),$ids);
         if ($path_owner) {
@@ -179,19 +180,23 @@ final class WPVS_Admin {
         global $wpdb;
         $field=$order_by==='wpvs_visitors'?'visitors':'views';
         $direction=strtoupper((string)$query->get('order'))==='ASC'?'ASC':'DESC';
-        $table=WPVS_Core::table();
+        $table=WPVS_Storage_Adapter::read_table('events');
         $subquery=$wpdb->prepare('SELECT post_id, COUNT(*) views, COUNT(DISTINCT visitor_hash) visitors FROM '.$table.' WHERE local_day BETWEEN %s AND %s GROUP BY post_id',$from,$to);
         $clauses['join'].=' LEFT JOIN ('.$subquery.') wpvs_summary ON '.$wpdb->posts.'.ID = wpvs_summary.post_id ';
         $clauses['orderby']='COALESCE(wpvs_summary.'.$field.',0) '.$direction.', '.$wpdb->posts.'.ID DESC';
         return $clauses;
     }
     private static function summary($from,$to) {
+        if (WPVS_Storage_Adapter::compact()) {return WPVS_Storage_Adapter::reader()->summary($from,$to);}
         global $wpdb;
-        return $wpdb->get_row($wpdb->prepare('SELECT COUNT(DISTINCT COALESCE(visitor_key,visitor_hash)) visitors, COUNT(DISTINCT COALESCE(session_key,session_hash)) sessions, COUNT(*) views FROM '.WPVS_Core::table().' WHERE local_day BETWEEN %s AND %s',$from,$to),ARRAY_A);
+        return $wpdb->get_row($wpdb->prepare('SELECT COUNT(DISTINCT COALESCE(visitor_key,visitor_hash)) visitors, COUNT(DISTINCT COALESCE(session_key,session_hash)) sessions, COUNT(*) views FROM '.WPVS_Storage_Adapter::read_table('events').' WHERE local_day BETWEEN %s AND %s',$from,$to),ARRAY_A);
     }
     private static function by_day($from,$to) {
         global $wpdb;
-        $rows=$wpdb->get_results($wpdb->prepare('SELECT local_day, COUNT(DISTINCT COALESCE(visitor_key,visitor_hash)) visitors, COUNT(DISTINCT COALESCE(session_key,session_hash)) sessions, COUNT(*) views FROM '.WPVS_Core::table().' WHERE local_day BETWEEN %s AND %s GROUP BY local_day ORDER BY local_day ASC',$from,$to),ARRAY_A);
+        if (WPVS_Storage_Adapter::compact()) {
+            $rows=WPVS_Storage_Adapter::reader()->daily($from,$to);
+            foreach($rows as &$row) {$row['local_day']=$row['day'];}unset($row);
+        } else {$rows=$wpdb->get_results($wpdb->prepare('SELECT local_day, COUNT(DISTINCT COALESCE(visitor_key,visitor_hash)) visitors, COUNT(DISTINCT COALESCE(session_key,session_hash)) sessions, COUNT(*) views FROM '.WPVS_Storage_Adapter::read_table('events').' WHERE local_day BETWEEN %s AND %s GROUP BY local_day ORDER BY local_day ASC',$from,$to),ARRAY_A);}
         $indexed=array(); foreach($rows as $row){ $indexed[$row['local_day']]=$row; }
         $days=array(); $dt=new DateTimeImmutable($from,wp_timezone()); $end=new DateTimeImmutable($to,wp_timezone());
         for($i=0;$dt<=$end && $i<365;$i++,$dt=$dt->modify('+1 day')){
@@ -201,17 +206,20 @@ final class WPVS_Admin {
         return $days;
     }
     private static function top_pages($from,$to) {
+        if (WPVS_Storage_Adapter::compact()) {return WPVS_Storage_Adapter::reader()->pages($from,$to);}
         global $wpdb;
-        return $wpdb->get_results($wpdb->prepare('SELECT post_id, COUNT(DISTINCT COALESCE(visitor_key,visitor_hash)) visitors, COUNT(*) views FROM '.WPVS_Core::table().' WHERE local_day BETWEEN %s AND %s AND post_id > 0 GROUP BY post_id ORDER BY views DESC LIMIT 20',$from,$to),ARRAY_A);
+        return $wpdb->get_results($wpdb->prepare('SELECT post_id, COUNT(DISTINCT COALESCE(visitor_key,visitor_hash)) visitors, COUNT(*) views FROM '.WPVS_Storage_Adapter::read_table('events').' WHERE local_day BETWEEN %s AND %s AND post_id > 0 GROUP BY post_id ORDER BY views DESC LIMIT 20',$from,$to),ARRAY_A);
     }
     private static function breakdown($field,$from,$to) {
+        if (WPVS_Storage_Adapter::compact()) {return WPVS_Storage_Adapter::reader()->breakdown($field,$from,$to);}
         global $wpdb;
         if (!in_array($field,array('device','browser','ref_domain','utm_source'),true)) {return array();}
-        return $wpdb->get_results($wpdb->prepare('SELECT '.$field.' label, COUNT(*) views FROM '.WPVS_Core::table().' WHERE local_day BETWEEN %s AND %s GROUP BY '.$field.' ORDER BY views DESC LIMIT 8',$from,$to),ARRAY_A);
+        return $wpdb->get_results($wpdb->prepare('SELECT '.$field.' label, COUNT(*) views FROM '.WPVS_Storage_Adapter::read_table('events').' WHERE local_day BETWEEN %s AND %s GROUP BY '.$field.' ORDER BY views DESC LIMIT 8',$from,$to),ARRAY_A);
     }
     private static function recent($from,$to) {
+        if (WPVS_Storage_Adapter::compact()) {return WPVS_Storage_Adapter::reader()->recent($from,$to);}
         global $wpdb;
-        return $wpdb->get_results($wpdb->prepare('SELECT created_at, post_id, path, ref_domain, device, browser FROM '.WPVS_Core::table().' WHERE local_day BETWEEN %s AND %s ORDER BY id DESC LIMIT 20',$from,$to),ARRAY_A);
+        return $wpdb->get_results($wpdb->prepare('SELECT created_at, post_id, path, ref_domain, device, browser FROM '.WPVS_Storage_Adapter::read_table('events').' WHERE local_day BETWEEN %s AND %s ORDER BY id DESC LIMIT 20',$from,$to),ARRAY_A);
     }
     public static function dashboard() {
         if (!current_user_can('manage_options')) { wp_die(esc_html__('Недостаточно прав.')); }
@@ -258,7 +266,7 @@ final class WPVS_Admin {
         global $wpdb;
         $rules=WPVS_Virtual_Goals::all();
         $funnels=WPVS_Funnels::all();
-        $key=hash('sha256',serialize(array(WPVS_VERSION,$from,$to,$rules,$funnels,wp_timezone()->getName())));
+        $key=hash('sha256',serialize(array(WPVS_VERSION,WPVS_Storage_Adapter::compact(),$from,$to,$rules,$funnels,wp_timezone()->getName())));
         $cache=get_transient('wpvs_dashboard_cache_v112');
         if (!is_array($cache)) {$cache=array();}
         if (!$refresh && isset($cache[$key]) && time()-$cache[$key]['generated']<300) {return $cache[$key];}
@@ -283,7 +291,7 @@ final class WPVS_Admin {
         }
         // Metadata only; do not COUNT(*) just to estimate physical storage.
         $data['storage']=array();
-        foreach(array(WPVS_Core::table(),WPVS_Goals::table()) as $table) {
+        foreach(WPVS_Storage_Adapter::storage_tables() as $table) {
             $row=$wpdb->get_row($wpdb->prepare('SHOW TABLE STATUS LIKE %s',$wpdb->esc_like($table)),ARRAY_A);
             if (is_array($row) && isset($row['Data_length'],$row['Index_length'])) {
                 $data['storage'][]=array('name'=>$table,'data'=>(int)$row['Data_length'],'indexes'=>(int)$row['Index_length']);

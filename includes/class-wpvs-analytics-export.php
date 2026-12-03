@@ -1,5 +1,6 @@
 <?php
 if (!defined('ABSPATH')) {exit;}
+require_once __DIR__.'/class-wpvs-storage-adapter.php';
 /** Read-only analytical exports, separate from the lossless transfer format. */
 final class WPVS_Analytics_Export {
     private static function string($value) {return is_string($value)?$value:'';}
@@ -69,7 +70,7 @@ final class WPVS_Analytics_Export {
         if ($zip->open($path,ZipArchive::CREATE|ZipArchive::EXCL)!==true) {throw new RuntimeException('ZIP open failed');}
         $closed=false;
         try {
-            $events=WPVS_Core::table();$goals=WPVS_Goals::table();
+            $events=WPVS_Storage_Adapter::read_table('events');$goals=WPVS_Storage_Adapter::read_table('goals');
             $distinct='COUNT(DISTINCT COALESCE(visitor_key,visitor_hash)) visitors,COUNT(DISTINCT COALESCE(session_key,session_hash)) sessions';
             $where=' WHERE local_day BETWEEN %s AND %s';
             $specs=array(

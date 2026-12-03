@@ -1,5 +1,6 @@
 <?php
 if (!defined('ABSPATH')) { exit; }
+require_once __DIR__.'/class-wpvs-storage-adapter.php';
 /** Saved report predicates; no synthetic goal events are written. */
 final class WPVS_Virtual_Goals {
     const OPTION = 'wpvs_virtual_goals';
@@ -70,6 +71,7 @@ final class WPVS_Virtual_Goals {
      * Each unique metric is calculated across the matching union, not summed.
      */
     public static function report($rule,$from,$to,$kind='summary') {
+        if (WPVS_Storage_Adapter::compact()) {return WPVS_Storage_Adapter::reader()->virtual($rule,$from,$to,$kind);}
         global $wpdb;
         $metrics="COUNT(*) hits, COUNT(DISTINCT COALESCE(NULLIF(session_key,''),session_hash)) sessions, COUNT(DISTINCT COALESCE(NULLIF(visitor_key,''),visitor_hash)) visitors";
         $table=WPVS_Goals::table();

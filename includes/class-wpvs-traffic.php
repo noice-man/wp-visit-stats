@@ -1,5 +1,6 @@
 <?php
 if (!defined('ABSPATH')) { exit; }
+require_once __DIR__.'/class-wpvs-storage-adapter.php';
 /**
  * Session-first-touch attribution for WP Visit Stats.
  * Uses ref_domain and UTM data already stored by all WPVS versions.
@@ -77,6 +78,7 @@ final class WPVS_Traffic {
     }
     /** SQL groups first registered event of each session in the chosen period. */
     public static function query($from,$to) {
+        if (WPVS_Storage_Adapter::compact()) {return WPVS_Storage_Adapter::reader()->traffic($from,$to);}
         global $wpdb;
         $table=WPVS_Core::table();
         // Imported records may have higher row IDs despite older timestamps.

@@ -1,5 +1,6 @@
 <?php
 if (!defined('ABSPATH')) { exit; }
+require_once __DIR__.'/class-wpvs-storage-adapter.php';
 final class WPVS_Core {
     const OPTIONS = 'wpvs_options';
     const COOKIE_VISITOR = 'wpvs_vid';
@@ -124,7 +125,7 @@ final class WPVS_Core {
     }
     /** Link legacy HMAC identities to portable keys, including earlier goal events. */
     private static function link_legacy_rows($visitor_hash, $session_hash, $visitor_key, $session_key) {
-        if (get_option('wpvs_transfer_schema_version') !== '1') { return; }
+        if (WPVS_Storage_Adapter::compact() || get_option('wpvs_transfer_schema_version') !== '1') { return; }
         global $wpdb;
         foreach (array(self::table(), WPVS_Goals::table()) as $table) {
             $wpdb->query($wpdb->prepare(
@@ -188,6 +189,7 @@ final class WPVS_Core {
      * Other routes (archives, 404, external paths) remain unattributed.
      */
     public static function repair_attribution_batch($cursor=0,$limit=150) {
+        if (WPVS_Storage_Adapter::compact()) {throw new RuntimeException('Legacy attribution repair unavailable in compact lab.');}
         global $wpdb;
         $limit=max(1,min(150,absint($limit)));
         // Scan newest entries first, so recent page metrics recover immediately.
@@ -267,7 +269,7 @@ final class WPVS_Core {
         $post_id=self::resolve_post_id($path,$post_id);
         list($device,$browser)=self::ua_info($ua);
         global $wpdb;
-        $success=$wpdb->insert(self::table(),array(
+        $success=WPVS_Storage_Adapter::insert_live('events',array(
             'event_uid'=>hash('sha256',wp_generate_uuid4()),
             'visitor_key'=>$visitor_key,
             'session_key'=>$session_key,
@@ -333,7 +335,7 @@ final class WPVS_Core {
         $days=max(7,min(730,(int)$o['retention_days']));
         $before=wp_date('Y-m-d',strtotime('-'.$days.' days',time()));
         for ($i=0;$i<5;$i++) {
-            $removed=$wpdb->query($wpdb->prepare('DELETE FROM '.self::table().' WHERE local_day < %s LIMIT 5000',$before));
+            $removed=WPVS_Storage_Adapter::cleanup('events',$before,5000);
             if (!$removed || $removed<5000) { break; }
         }
     }

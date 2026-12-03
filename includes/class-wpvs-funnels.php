@@ -1,5 +1,6 @@
 <?php
 if (!defined('ABSPATH')) {exit;}
+require_once __DIR__.'/class-wpvs-storage-adapter.php';
 final class WPVS_Funnels {
     const OPTION='wpvs_funnels';
     const PAGE='wp-visit-stats-funnels';
@@ -43,6 +44,7 @@ final class WPVS_Funnels {
     }
     /** One scan for all stages in the selected metric. No additional event writes. */
     public static function report($config,$goals,$from,$to) {
+        if (WPVS_Storage_Adapter::compact()) {return WPVS_Storage_Adapter::reader()->funnel($config,$goals,$from,$to);}
         global $wpdb;
         $steps=array();$fields=array();$args=array();$index=0;
         foreach($config['steps'] as $id) {

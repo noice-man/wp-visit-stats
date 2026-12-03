@@ -1,5 +1,6 @@
 <?php
 if (!defined('ABSPATH')) { exit; }
+require_once __DIR__.'/class-wpvs-storage-adapter.php';
 
 /**
  * Export/import retained WP Visit Stats events as newline-delimited JSON.
@@ -93,6 +94,9 @@ final class WPVS_Transfer {
     }
 
     public static function maybe_install() {
+        if (WPVS_Storage_Adapter::compact()) {
+            try {WPVS_Storage_Adapter::assert_ready();return true;} catch(Throwable $e) {return false;}
+        }
         if (get_option(self::DB_OPTION) === self::DB_VERSION) { return true; }
         $instance = self::instance_id();
         $ok_events = self::ensure_table_schema(WPVS_Core::table(), 'events', $instance);
@@ -137,12 +141,17 @@ final class WPVS_Transfer {
         $batch_size = 500;
         do {
             $select = 'id,' . implode(',', $columns);
-            $rows = $wpdb->get_results($wpdb->prepare(
-                "SELECT {$select} FROM {$table} WHERE id > %d ORDER BY id ASC LIMIT %d",
-                $last_id,
-                $batch_size
-            ), ARRAY_A);
-            $rows = (array) $rows;
+            if (WPVS_Storage_Adapter::compact()) {
+                try {$rows=WPVS_Storage_Adapter::export_batch($kind,$last_id,$batch_size);}
+                catch(Throwable $e) {return false;}
+            } else {
+                $rows = $wpdb->get_results($wpdb->prepare(
+                    "SELECT {$select} FROM {$table} WHERE id > %d ORDER BY id ASC LIMIT %d",
+                    $last_id,
+                    $batch_size
+                ), ARRAY_A);
+                if ($wpdb->last_error||!is_array($rows)) {return false;}
+            }
             foreach ($rows as $row) {
                 $source_id = (int) $row['id'];
                 $last_id = max($last_id, $source_id);
@@ -301,6 +310,7 @@ final class WPVS_Transfer {
     }
 
     private static function insert_record($kind, $row) {
+        if (WPVS_Storage_Adapter::compact()) {return WPVS_Storage_Adapter::insert_import($kind,$row);}
         global $wpdb;
         if ($kind === 'events') {
             $table = WPVS_Core::table();
