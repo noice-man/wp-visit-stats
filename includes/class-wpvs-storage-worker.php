@@ -15,6 +15,7 @@ final class WPVS_Storage_Worker {
         return $r;
     }
     private static function mode() {
+        if (class_exists('WPVS_Storage_Cutover')&&WPVS_Storage_Cutover::configured()&&in_array(WPVS_Storage_Cutover::phase(),array('preparing','rolling_back','rolled_back'),true)) {return 'off';}
         if (WPVS_Storage_Adapter::compact()) {WPVS_Storage_Adapter::assert_ready();return 'direct';}
         $s=get_option(WPVS_Storage_Online::OPTION,false);
         return is_array($s)&&($s['phase']??'')==='capturing'?'online':'off';

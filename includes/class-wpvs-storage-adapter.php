@@ -3,7 +3,16 @@ if (!defined('ABSPATH')) {exit;}
 /** Explicit isolated-test routing only. Never silently fall back to another store. */
 final class WPVS_Storage_Adapter {
     const OPTION='wpvs_v2_adapter_lab';
-    public static function compact() {return defined('WPVS_STORAGE_LAB_MODE') && WPVS_STORAGE_LAB_MODE==='compact';}
+    public static function compact() {
+        if (class_exists('WPVS_Storage_Cutover')&&WPVS_Storage_Cutover::configured()) {
+            $phase=WPVS_Storage_Cutover::phase();
+            if (in_array($phase,array('compact','rolling_back'),true)) {return true;}
+        }
+        return defined('WPVS_STORAGE_LAB_MODE') && WPVS_STORAGE_LAB_MODE==='compact';
+    }
+    private static function assert_writable() {
+        if (class_exists('WPVS_Storage_Cutover')) {WPVS_Storage_Cutover::assert_writable();}
+    }
     public static function assert_ready() {
         if (get_option(self::OPTION,false)!=='ready'||get_option(WPVS_Storage_Writer::OPTION,false)!=='ready') {throw new RuntimeException('Compact test storage not prepared; no legacy fallback.');}
     }
@@ -19,12 +28,13 @@ final class WPVS_Storage_Adapter {
     }
     public static function insert_live($k,$row,$formats) {
         global $wpdb;
+        try {self::assert_writable();}catch(Throwable $e){return false;}
         if (!self::compact()) {return $wpdb->insert(self::legacy($k),$row,$formats);}
         try {self::assert_ready();return WPVS_Storage_Writer::insert($k,$row,true);}
         catch(Throwable $e) {error_log('WPVS compact lab: tracking write failed');return false;}
     }
     public static function insert_import($k,$row) {
-        try {self::assert_ready();return WPVS_Storage_Writer::insert(self::kind($k),$row,false);}
+        try {self::assert_writable();self::assert_ready();return WPVS_Storage_Writer::insert(self::kind($k),$row,false);}
         catch(Throwable $e) {error_log('WPVS compact lab: import write failed');return false;}
     }
     public static function export_batch($k,$cursor,$limit) {
@@ -32,6 +42,7 @@ final class WPVS_Storage_Adapter {
     }
     public static function cleanup($k,$before,$limit) {
         global $wpdb;
+        try {self::assert_writable();}catch(Throwable $e){return false;}
         if (!self::compact()) {return $wpdb->query($wpdb->prepare('DELETE FROM '.self::legacy($k).' WHERE local_day < %s LIMIT %d',$before,$limit));}
         try {self::assert_ready();return WPVS_Storage_Writer::cleanup($k,$before,$limit);}
         catch(Throwable $e) {error_log('WPVS compact lab: cleanup failed');return false;}
@@ -67,14 +78,15 @@ final class WPVS_Storage_Adapter {
         return $r;
     }
     /** Fresh, quiescent, disposable site only. Legacy history must be empty. */
-    public static function prepare() {
+    public static function prepare($migrated=false) {
         global $wpdb;
+        if ($migrated&&(!class_exists('WPVS_Storage_Cutover')||!WPVS_Storage_Cutover::configured()||WPVS_Storage_Cutover::phase()!=='preparing')) {throw new RuntimeException('Migrated preparation is restricted to cutover lab.');}
         if (self::compact()||get_option(WPVS_Storage_Writer::OPTION,false)!=='ready'||get_option(self::OPTION,false)!==false) {throw new RuntimeException('Prepare a clean direct lab before enabling the config constant.');}
         $plans=array();$p=$wpdb->prefix.'wpvs_v2_';
         if (!preg_match('/^[a-zA-Z0-9_]+$/D',$p)) {throw new RuntimeException('Unsupported prefix');}
         foreach(array('events','goals') as $k) {
             $legacy=self::legacy($k);$view=self::view($k);
-            if (self::rows("SELECT id FROM {$legacy} LIMIT 1")) {throw new RuntimeException('Legacy tables must be empty; not a cutover.');}
+            if (!$migrated&&self::rows("SELECT id FROM {$legacy} LIMIT 1")) {throw new RuntimeException('Legacy tables must be empty; not a cutover.');}
             if (self::rows('SHOW FULL TABLES LIKE %s',array($wpdb->esc_like($view)))) {throw new RuntimeException('Read view already exists');}
             $meta=array_column(self::rows('SELECT COLUMN_NAME, CHARACTER_SET_NAME, COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s',array($legacy)),null,'COLUMN_NAME');
             $map=array('id'=>'e.id','event_uid'=>'LOWER(HEX(e.event_uid))','created_at'=>'e.created_at','local_day'=>'e.local_day','visitor_hash'=>'LOWER(HEX(v.hash))','session_hash'=>'LOWER(HEX(s.hash))','visitor_key'=>'LOWER(HEX(v.portable))','session_key'=>'LOWER(HEX(s.portable))','post_id'=>'p.post_id','path'=>'p.path');

@@ -104,7 +104,7 @@ final class WPVS_Storage_Rollups {
             WPVS_Storage_Adapter::assert_ready();
             if ((int)self::scalar('SELECT EXISTS(SELECT 1 FROM '.self::table('dirty_days').' WHERE local_day BETWEEN %s AND %s)',array($from,$to))) {return false;}
         }
-        if ($online!==false) {
+        if ($online!==false && !(class_exists('WPVS_Storage_Adapter')&&WPVS_Storage_Adapter::compact())) {
             if (($online['phase']??'')!=='capturing'||empty($online['tables']['events']['done'])||empty($online['tables']['goals']['done'])) {return false;}
             // Conservative global queue guard: queued rows may affect a date not yet marked dirty.
             if ((int)self::scalar('SELECT EXISTS(SELECT 1 FROM '.self::table('change_queue').')')) {return false;}
