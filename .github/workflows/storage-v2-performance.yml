@@ -2,14 +2,20 @@ name: Storage v2 scale benchmark
 on:
   push:
     branches: [feature/storage-v2]
-    paths: ['tests/performance/storage-v2.php', '.github/workflows/storage-v2-performance.yml']
+    paths: ['tests/performance/storage-v2.php', '.github/workflows/storage-v2-performance.yml', 'includes/class-wpvs-storage-reports.php']
   workflow_dispatch:
+    inputs:
+      scale:
+        description: 'Dataset scale (1 = 1,012,161 synthetic rows)'
+        default: '1'
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
   benchmark:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -42,7 +48,7 @@ jobs:
       - run: php -l tests/performance/storage-v2.php
       - run: php tests/performance/storage-v2.php
         env:
-          WPVS_BENCH_SCALE: '1'
+          WPVS_BENCH_SCALE: ${{ inputs.scale || '1' }}
       - uses: actions/upload-artifact@v4
         with:
           name: wpvs-benchmark-${{ matrix.name }}
