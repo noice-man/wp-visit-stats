@@ -1,6 +1,6 @@
 <?php
 // Executed exclusively by WP-CLI against the isolated CI WordPress installation.
-if (!defined('WP_CLI')||!WP_CLI||home_url()!=='http://127.0.0.1:8098') {throw new RuntimeException('Dedicated WordPress acceptance site required');}
+if (!defined('WP_CLI')||!WP_CLI||!defined('WPVS_CI_ACCEPTANCE')||WPVS_CI_ACCEPTANCE!==true||DB_NAME!=='wpvs'||rtrim((string)get_option('home'),'/')!=='http://127.0.0.1:8098'||!getenv('WPVS_ROOT')||realpath(ABSPATH)!==realpath(getenv('WPVS_ROOT'))) {throw new RuntimeException('Dedicated WordPress acceptance site required');}
 function expect($ok,$msg){if(!$ok){throw new RuntimeException($msg);}}
 function count_table($name){global $wpdb;$n=$wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->prefix}{$name}");expect(!$wpdb->last_error,'count query');return (int)$n;}
 $stage=$args[0]??'';

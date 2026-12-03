@@ -47,6 +47,7 @@ jobs:
           mkdir -p "$root"
           wp --path="$root" core download --version=6.8.3 --locale=en_US
           wp --path="$root" config create --dbname=wpvs --dbuser=root --dbpass=wpvs-test --dbhost=127.0.0.1:3306 --skip-check
+          wp --path="$root" config set WPVS_CI_ACCEPTANCE true --raw
           wp --path="$root" config set DISABLE_WP_CRON true --raw
           wp --path="$root" config set WP_DEBUG true --raw
           wp --path="$root" config set WP_DEBUG_DISPLAY false --raw
