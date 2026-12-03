@@ -1,0 +1,10 @@
+# Direct compact writer (development only)
+
+This is a write-path laboratory, not a production storage switch. No live tracking, transfer, cleanup, cron, dashboard or migration hooks call the writer. It initializes only clean v2 tables on an isolated clone; the integration test initializes it and uses the public methods. Schema adds auto-increment event IDs for direct inserts and indexes for identity resolution. Existing lab copies must be rebuilt to test the new DDL; no automatic ALTER is performed.
+
+- insert(kind, normalized_row, live=false): dictionary lookup by exact SHA256 tuple digest, insert only missing dictionary values, atomic fact insert and dirty-day marker; canonical lowercase hex input, NULL and empty legacy keys remain different. Stable event UID provides import deduplication (standard wpdb affected-row behavior, no CLIENT_FOUND_ROWS). Caller must perform existing privacy and import normalization first.
+- live=true: schedules legacy identity linking only if unresolved dictionary entries exist. No fact-table updates in tracking path. link_batch(limit) repoints at most limit fact rows to a matching portable identity, marks affected dates, and retains the job until completion. This intentionally delays legacy identity reconciliation and is not yet a production read-consistency policy. Old dictionary entries remain until a safe GC is implemented. Multiple writers and link/insert races require dedicated stress tests; a subsequent live request can requeue late imports.
+- cleanup(kind,before,limit): bounded retention with dirty dates; not enabled automatically.
+- export_batch(kind,cursor,limit): reconstructs original transfer fields including NULL/empty portable keys. This is a low-level adapter, not yet integrated with NDJSON framing or WordPress import/export endpoints.
+
+Requires a clean test environment and InnoDB. No automatic production migration, no actual cutover, no reverse replication. Duplicate imports do not modify an existing record. No cross-request dictionary cache or GC; query count and concurrency must be measured before claiming a live performance improvement.

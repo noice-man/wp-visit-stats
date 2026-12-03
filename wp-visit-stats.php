@@ -27,6 +27,7 @@ require_once WPVS_DIR . 'includes/class-wpvs-storage-v2.php';
 require_once WPVS_DIR . 'includes/class-wpvs-storage-rollups.php';
 require_once WPVS_DIR . 'includes/class-wpvs-storage-reports.php';
 require_once WPVS_DIR . 'includes/class-wpvs-storage-online.php';
+require_once WPVS_DIR . 'includes/class-wpvs-storage-writer.php';
 WPVS_Storage_V2::register_cli();
 WPVS_Storage_Online::register_cli();
 require_once WPVS_DIR . 'includes/class-wpvs-transfer.php';

@@ -71,10 +71,10 @@ final class WPVS_Storage_V2 {
             $fields=array();
             foreach($cols as $column=>$definition) {$fields[]="\x60{$column}\x60 {$definition}";}
             $table=self::table($name);
-            $ddl[$name]="CREATE TABLE IF NOT EXISTS {$table} (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,digest BINARY(32) NOT NULL,".implode(',',$fields).",PRIMARY KEY(id),UNIQUE KEY digest(digest)) ENGINE=InnoDB";
+            $ddl[$name]="CREATE TABLE IF NOT EXISTS {$table} (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,digest BINARY(32) NOT NULL,".implode(',',$fields).",PRIMARY KEY(id),UNIQUE KEY digest(digest)".(in_array($name,array('visitors','sessions'),true)?",KEY hash_portable(`hash`,portable)":"").") ENGINE=InnoDB";
         }
-        $common="id BIGINT UNSIGNED NOT NULL,event_uid VARBINARY(32) NULL,created_at DATETIME NOT NULL,local_day DATE NOT NULL,visitor_id BIGINT UNSIGNED NOT NULL,session_id BIGINT UNSIGNED NOT NULL,page_id BIGINT UNSIGNED NOT NULL";
-        $keys="PRIMARY KEY(id),UNIQUE KEY event_uid(event_uid),KEY local_day(local_day),KEY session_day(session_id,local_day)";
+        $common="id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,event_uid VARBINARY(32) NULL,created_at DATETIME NOT NULL,local_day DATE NOT NULL,visitor_id BIGINT UNSIGNED NOT NULL,session_id BIGINT UNSIGNED NOT NULL,page_id BIGINT UNSIGNED NOT NULL";
+        $keys="PRIMARY KEY(id),UNIQUE KEY event_uid(event_uid),KEY local_day(local_day),KEY session_day(session_id,local_day),KEY visitor_day(visitor_id,local_day)";
         $ddl['events']="CREATE TABLE IF NOT EXISTS ".self::table('events')." ({$common},source_id BIGINT UNSIGNED NOT NULL,agent_id BIGINT UNSIGNED NOT NULL,{$keys},KEY page_day(page_id,local_day)) ENGINE=InnoDB";
         $ddl['goals']="CREATE TABLE IF NOT EXISTS ".self::table('goals')." ({$common},name_id BIGINT UNSIGNED NOT NULL,counter_id BIGINT UNSIGNED NOT NULL,source VARBINARY(48) NOT NULL,{$keys},KEY name_day(name_id,local_day)) ENGINE=InnoDB";
         return $ddl;
