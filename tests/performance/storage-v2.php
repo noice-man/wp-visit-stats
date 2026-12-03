@@ -183,7 +183,26 @@ foreach(array('start','succes','download') as $name){$rules[$name]=array('name'=
 $funnel=array('name'=>'Lab funnel','steps'=>array_keys($rules),'metric'=>'hits','pinned'=>1);
 $periods=array('full'=>array($from,$to),'last30'=>array(max($from,(new DateTimeImmutable($to))->modify('-29 days')->format('Y-m-d')),$to));
 $reports=array();
+$goalComparison=array();
+$focus=getenv('WPVS_BENCH_FOCUS')?:'all';
+check(in_array($focus,array('all','goals'),true),'invalid benchmark focus');
 foreach($periods as $label=>$period){
+    list($a,$b)=$period;
+    $reference=WPVS_Storage_Reports::canonical((new WPVS_Storage_Reports(false))->goals($a,$b));
+    $strategies=array('split','joined','per_name');$samples=array();
+    for($i=0;$i<5;$i++){
+        $offset=$i%count($strategies);
+        $order=array_merge(array_slice($strategies,$offset),array_slice($strategies,0,$offset));
+        foreach($order as $strategy){
+            $reader=new WPVS_Storage_Reports(true,true,$strategy);
+            $start=microtime(true);$actual=$reader->goals($a,$b);$samples[$strategy][]=(microtime(true)-$start)*1000;
+            check(WPVS_Storage_Reports::canonical($actual)===$reference,'goal strategy parity '.$label.' '.$strategy);
+        }
+    }
+    foreach($samples as $strategy=>$times){$goalComparison[$label][$strategy]=metric($times);}
+    echo "Goal strategy comparison {$label}: ".json_encode($goalComparison[$label])."\n";
+}
+if($focus==='all')foreach($periods as $label=>$period){
     list($a,$b)=$period;
     $tasks=array('summary'=>fn($r)=>$r->summary($a,$b),'days'=>fn($r)=>$r->daily($a,$b),'goals'=>fn($r)=>$r->goals($a,$b),'pages'=>fn($r)=>$r->pages($a,$b),'traffic'=>fn($r)=>$r->traffic($a,$b),'recent'=>fn($r)=>$r->recent($a,$b),'funnels'=>fn($r)=>$r->funnel($funnel,$rules,$a,$b));
     foreach(array('device','browser','ref_domain','utm_source') as $field){$tasks[$field]=fn($r)=>$r->breakdown($field,$a,$b);}
@@ -220,7 +239,7 @@ foreach(array('events','goals') as $kind){
     }
 }
 foreach($write as &$k){foreach($k as &$v){$v=metric($v);}unset($v);}unset($k);
-$result=array('dataset'=>$mode,'schema_profile'=>$profile,'index_allocated_bytes'=>$indexSizes,'counts'=>$counts,'engine'=>$wpdb->get_var('SELECT VERSION()'),'buffer_pool_bytes'=>(int)$wpdb->get_var('SELECT @@innodb_buffer_pool_size'),'from'=>$from,'to'=>$to,'full_row_verification'=>true,'report_parity'=>true,'load_seconds'=>$load,'migration_seconds'=>$copy,'verification_seconds'=>$verify,'rollup_build_seconds'=>$roll,'sizes'=>array('legacy'=>$legacy,'compact'=>$compact,'rollups'=>$rollups,'legacy_mib'=>mib($legacy),'compact_mib'=>mib($compact),'compact_plus_rollups_mib'=>mib(array_merge($compact,$rollups))),'reports'=>$reports,'single_write_microbenchmark'=>$write,'limitations'=>'Synthetic distribution differs from actual Convertico. MySQL metadata estimates; no HTTP, concurrency, cold-cache control, import normalizer or legacy linking in write baseline. Dashboard sum is query calculation only. Three samples, p95 is maximum; not a production SLA.');
+$result=array('dataset'=>$mode,'schema_profile'=>$profile,'index_allocated_bytes'=>$indexSizes,'counts'=>$counts,'engine'=>$wpdb->get_var('SELECT VERSION()'),'buffer_pool_bytes'=>(int)$wpdb->get_var('SELECT @@innodb_buffer_pool_size'),'from'=>$from,'to'=>$to,'full_row_verification'=>true,'report_parity'=>$focus==='all','goal_strategy_parity'=>true,'goal_strategy_comparison'=>$goalComparison,'focus'=>$focus,'load_seconds'=>$load,'migration_seconds'=>$copy,'verification_seconds'=>$verify,'rollup_build_seconds'=>$roll,'sizes'=>array('legacy'=>$legacy,'compact'=>$compact,'rollups'=>$rollups,'legacy_mib'=>mib($legacy),'compact_mib'=>mib($compact),'compact_plus_rollups_mib'=>mib(array_merge($compact,$rollups))),'reports'=>$reports,'single_write_microbenchmark'=>$write,'limitations'=>'Synthetic distribution differs from actual Convertico. MySQL metadata estimates; no HTTP, concurrency, cold-cache control, import normalizer or legacy linking in write baseline. Dashboard sum is query calculation only. Three samples, p95 is maximum; not a production SLA.');
 $out=getenv('WPVS_BENCH_RESULT')?:'wpvs-benchmark-result.json';
 check(file_put_contents($out,json_encode($result,JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR))!==false,'save benchmark');
 echo json_encode($result,JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR)."\n";

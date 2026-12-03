@@ -15,6 +15,11 @@ on:
         type: choice
         options: [baseline, narrow]
         default: narrow
+      focus:
+        description: 'Full reports or targeted goal comparison'
+        type: choice
+        options: [all, goals]
+        default: goals
 permissions:
   contents: read
 jobs:
@@ -53,8 +58,9 @@ jobs:
       - run: php -l tests/performance/storage-v2.php
       - run: php tests/performance/storage-v2.php
         env:
-          WPVS_BENCH_SCALE: ${{ inputs.scale || '1' }}
+          WPVS_BENCH_SCALE: ${{ inputs.scale || '0.2' }}
           WPVS_BENCH_PROFILE: ${{ inputs.profile || 'narrow' }}
+          WPVS_BENCH_FOCUS: ${{ inputs.focus || 'goals' }}
       - uses: actions/upload-artifact@v4
         with:
           name: wpvs-benchmark-${{ matrix.name }}

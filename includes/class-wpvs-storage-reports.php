@@ -9,7 +9,12 @@ final class WPVS_Storage_Reports {
     private $columns=array();
     private $rollups=false;
     private $coverage=array();
-    public function __construct($compact=true,$rollups=false) {$this->compact=(bool)$compact;$this->rollups=$this->compact&&(bool)$rollups;}
+    private $goal_strategy;
+    public function __construct($compact=true,$rollups=false,$goal_strategy='split') {
+        if (!in_array($goal_strategy,array('split','joined','per_name'),true)) {throw new InvalidArgumentException('Unknown goal query strategy');}
+        $this->compact=(bool)$compact;$this->rollups=$this->compact&&(bool)$rollups;
+        $this->goal_strategy=$goal_strategy;
+    }
     private function ready($from,$to) {
         if (!$this->rollups) {return false;}
         $key=$from.':'.$to;
@@ -150,7 +155,28 @@ final class WPVS_Storage_Reports {
         $slots=implode(',',array_fill(0,count($names),'%s'));
         // Filter using only the compact name dictionary, before joining identity rows.
         $filter=$this->compact?"e.name_id IN (SELECT g.id FROM ".self::table('names')." g WHERE {$name} IN ({$slots}))":"{$name} IN ({$slots})";
-        if ($this->compact) {
+        if ($this->compact&&$this->goal_strategy==='per_name') {
+            // Resolve all byte-distinct dictionary names in each ranked collation
+            // group. Count exact effective keys, not pair IDs or daily uniques.
+            $out=array();$dict=self::table('names');$facts=self::table('goals');
+            foreach($rank as $entry) {
+                $label=$entry['goal_name'];
+                $ids=self::query("SELECT g.id FROM {$dict} g WHERE {$name}=%s",array($label));
+                $numeric=array();
+                foreach($ids as $id) {
+                    $v=(string)$id['id'];
+                    if (!preg_match('/^[1-9][0-9]{0,19}$/D',$v)) {throw new RuntimeException('Invalid goal dictionary ID');}
+                    $numeric[]=$v;
+                }
+                if (!$numeric) {throw new RuntimeException('Ranked goal missing dictionary group');}
+                $filter_ids=implode(',',$numeric);
+                $row=self::query('SELECT '.$this->metrics('hits').',MAX(e.created_at) last_hit FROM '.$this->from('goals',array('v','s'))." WHERE e.name_id IN ({$filter_ids}) AND ".self::date_where(),array($from,$to))[0];
+                if ((string)$row['hits']!==(string)$entry['hits']) {throw new RuntimeException('Ranked goal count changed; use a consistent snapshot');}
+                $out[]=array_merge(array('goal_name'=>$label),$row);
+            }
+            return $out;
+        }
+        if ($this->compact&&$this->goal_strategy==='split') {
             // Numeric preaggregation shrinks the two distinct sets before resolving
             // aliases. Final grouping uses the original column collation, not name_id.
             $facts=self::table('goals');$dict=self::table('names');$args=array_merge(array($from,$to),$names);
