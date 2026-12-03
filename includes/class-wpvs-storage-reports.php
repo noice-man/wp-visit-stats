@@ -83,6 +83,21 @@ final class WPVS_Storage_Reports {
     private static function label($expr) {return "MIN(CAST({$expr} AS BINARY))";}
     public function summary($from,$to) {
         if ($this->compact&&class_exists('WPVS_Storage_Archive')) {WPVS_Storage_Archive::require_hot($from,$to);}
+        if ($this->compact) {
+            // Reduce facts to referenced dictionary IDs before resolving effective identity.
+            // Different pairs can still represent the same portable key: DISTINCT after JOIN.
+            $events=self::table('events');$args=array($from,$to);
+            $result=self::query("SELECT COUNT(*) views FROM {$events} e WHERE ".self::date_where(),$args)[0];
+            $visitors=self::table('visitors');
+            $result['visitors']=self::query("SELECT COUNT(DISTINCT COALESCE(v.portable,v.hash)) n FROM (SELECT DISTINCT visitor_id FROM {$events} WHERE local_day BETWEEN %s AND %s) x JOIN {$visitors} v ON v.id=x.visitor_id",$args)[0]['n'];
+            if ($this->ready($from,$to)) {
+                $result['sessions']=self::query('SELECT COUNT(DISTINCT identity_key) n FROM '.self::table('day_sessions').' WHERE local_day BETWEEN %s AND %s',$args)[0]['n'];
+            } else {
+                $sessions=self::table('sessions');
+                $result['sessions']=self::query("SELECT COUNT(DISTINCT COALESCE(s.portable,s.hash)) n FROM (SELECT DISTINCT session_id FROM {$events} WHERE local_day BETWEEN %s AND %s) x JOIN {$sessions} s ON s.id=x.session_id",$args)[0]['n'];
+            }
+            return $result;
+        }
         return self::query('SELECT '.$this->metrics('views').' FROM '.$this->from('events',array('v','s')).' WHERE '.self::date_where(),array($from,$to))[0];
     }
     public function daily($from,$to) {
@@ -128,6 +143,26 @@ final class WPVS_Storage_Reports {
         $slots=implode(',',array_fill(0,count($names),'%s'));
         // Filter using only the compact name dictionary, before joining identity rows.
         $filter=$this->compact?"e.name_id IN (SELECT g.id FROM ".self::table('names')." g WHERE {$name} IN ({$slots}))":"{$name} IN ({$slots})";
+        if ($this->compact) {
+            // Numeric preaggregation shrinks the two distinct sets before resolving
+            // aliases. Final grouping uses the original column collation, not name_id.
+            $facts=self::table('goals');$dict=self::table('names');$args=array_merge(array($from,$to),$names);
+            $base=" FROM {$facts} e WHERE ".self::date_where()." AND {$filter}";
+            $rows=self::query('SELECT '.self::label($name)." goal_name,SUM(x.hits) hits,MAX(x.last_hit) last_hit FROM (SELECT name_id,COUNT(*) hits,MAX(created_at) last_hit{$base} GROUP BY name_id) x JOIN {$dict} g ON g.id=x.name_id GROUP BY {$name} ORDER BY hits DESC,goal_name",$args);
+            $metrics=array();
+            foreach(array('visitor'=>'v','session'=>'s') as $key=>$alias) {
+                $id=$key.'_id';$table=self::table($key==='visitor'?'visitors':'sessions');
+                $metric=$key==='visitor'?'visitors':'sessions';
+                $values=self::query('SELECT '.self::label($name)." goal_name,COUNT(DISTINCT COALESCE({$alias}.portable,{$alias}.hash)) n FROM (SELECT DISTINCT name_id,{$id}{$base}) x JOIN {$dict} g ON g.id=x.name_id JOIN {$table} {$alias} ON {$alias}.id=x.{$id} GROUP BY {$name}",$args);
+                foreach($values as $v) {$metrics[$v['goal_name']][$metric]=$v['n'];}
+            }
+            foreach($rows as &$row) {
+                $label=$row['goal_name'];
+                if (!isset($metrics[$label]['visitors'],$metrics[$label]['sessions'])) {throw new RuntimeException('Goal metric group mismatch');}
+                $row=array_merge($row,$metrics[$label]);
+            }unset($row);
+            return $rows;
+        }
         return self::query('SELECT '.self::label($name).' goal_name,'.$this->metrics('hits').',MAX(e.created_at) last_hit FROM '.$this->from('goals',array('g','v','s')).' WHERE '.self::date_where()." AND {$filter} GROUP BY {$name} ORDER BY hits DESC,goal_name",array_merge(array($from,$to),$names));
     }
     public function traffic($from,$to) {
@@ -173,14 +208,19 @@ final class WPVS_Storage_Reports {
     public function funnel($config,$goals,$from,$to) {
         if ($this->compact&&class_exists('WPVS_Storage_Archive')) {WPVS_Storage_Archive::require_hot($from,$to);}
         $fields=array();$args=array();$steps=array();
+        $use_daily=$config['metric']==='hits'&&$this->ready($from,$to);
+        foreach($config['steps'] as $id) {
+            $r=$goals[$id]??null;
+            if (!$r||$r['source']!==''||$r['counter_id']!==''||$r['path']!=='') {$use_daily=false;break;}
+        }
         foreach($config['steps'] as $i=>$id) {
             if (!isset($goals[$id])) {return array('config'=>$config,'error'=>'Одна из виртуальных целей удалена. Измените воронку.','steps'=>array());}
             list($pred,$values)=$this->predicate($goals[$id]);$alias='step_'.$i;
-            $fields[]=$config['metric']==='sessions'?"COUNT(DISTINCT CASE WHEN {$pred} THEN ".$this->identity('s',true)." END) {$alias}":"COALESCE(SUM(CASE WHEN {$pred} THEN 1 ELSE 0 END),0) {$alias}";
+            $fields[]=$config['metric']==='sessions'?"COUNT(DISTINCT CASE WHEN {$pred} THEN ".$this->identity('s',true)." END) {$alias}":"COALESCE(SUM(CASE WHEN {$pred} THEN ".($use_daily?'e.hits':'1')." ELSE 0 END),0) {$alias}";
             $args=array_merge($args,$values);$steps[]=array('name'=>$goals[$id]['name'],'count'=>0);
         }
         if (!$fields) {throw new InvalidArgumentException('Empty funnel');}
-        $row=self::query('SELECT '.implode(',',$fields).' FROM '.$this->from('goals',$config['metric']==='sessions'?array('s'):array()).' WHERE '.self::date_where(),array_merge($args,array($from,$to)))[0];
+        $row=self::query('SELECT '.implode(',',$fields).' FROM '.($use_daily?self::table('day_goals').' e':$this->from('goals',$config['metric']==='sessions'?array('s'):array())).' WHERE '.self::date_where(),array_merge($args,array($from,$to)))[0];
         foreach($steps as $i=>&$step) {$step['count']=(int)$row['step_'.$i];}unset($step);
         return array('config'=>$config,'steps'=>$steps);
     }

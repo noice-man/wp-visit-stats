@@ -95,7 +95,13 @@ def admin():
     c = client()
     call(c, "/wp-login.php")
     status, body, _ = call(c, "/wp-login.php", {"log":"wpvsadmin","pwd":"isolated-test-password","wp-submit":"Log In","redirect_to":BASE+"/wp-admin/","testcookie":"1"})
-    check(status == 200 and b"wp-admin-bar" in body, "admin login")
+    # A successful login is established by accessing a privileged admin page,
+    # not a theme-dependent toolbar marker. Show only the login error text on failure.
+    status, body, _ = call(c, "/wp-admin/admin.php?page=wp-visit-stats")
+    if status != 200 or b"wpvs-dashboard-report" not in body:
+        m = re.search(rb'id=["\']login_error["\'][^>]*>(.*?)</div>', body, re.S)
+        msg = re.sub(rb"<[^>]+>", b" ", m.group(1)).decode(errors="replace") if m else "no login_error element"
+        raise AssertionError("admin login: " + str(status) + " " + msg)
     return c
 
 def page(c, name):
