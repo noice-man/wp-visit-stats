@@ -17,8 +17,9 @@ class Element {
 }
 function check(data){
   const target=new Element('div'),buttons=['visitors','sessions','views'].map(key=>{const x=new Element('button');x.dataset.wpvsMetric=key;return x;});
-  const doc={getElementById:()=>target,createElementNS:(ns,tag)=>new Element(tag),createElement:(tag)=>new Element(tag),querySelectorAll:()=>buttons};
-  const context={window:{WPVS_CHART:data},document:doc};
+  target.dataset.chart=JSON.stringify(data);
+  const doc={getElementById:(id)=>id==='wpvs-chart'?target:null,createElementNS:(ns,tag)=>new Element(tag),createElement:(tag)=>new Element(tag),querySelectorAll:()=>buttons};
+  const context={window:{},document:doc};
   vm.runInNewContext(source,context);
   const svg=target.children[0],tip=target.children[1];
   assert.equal(tip.hidden,true);
