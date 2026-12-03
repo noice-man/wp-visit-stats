@@ -1,7 +1,11 @@
 (function(){
  'use strict';
- var data=window.WPVS_CHART, target=document.getElementById('wpvs-chart');
- if(!target || !Array.isArray(data))return;
+ function initChart(){
+ var target=document.getElementById('wpvs-chart');
+ if(!target || target.dataset.initialized)return;
+ var data;try{data=JSON.parse(target.dataset.chart||'[]');}catch(e){return;}
+ if(!Array.isArray(data))return;
+ target.dataset.initialized='1';
  var ns='http://www.w3.org/2000/svg';
  var labels={visitors:'Посетители',sessions:'Сеансы',views:'Просмотры'};
  function node(tag,attrs,text){
@@ -100,4 +104,31 @@
    });
  });
  plot('visitors');
+ }
+ var report=document.getElementById('wpvs-dashboard-report');
+ var refresh=document.getElementById('wpvs-report-refresh');
+ var busy=false;
+ function load(force){
+   if(!report||busy)return;
+   busy=true;if(refresh)refresh.disabled=true;
+   var notice=document.createElement('p');notice.setAttribute('role','status');notice.textContent=force?'Пересчёт статистики…':'Загрузка отчётов…';
+   report.replaceChildren(notice);
+   var url=new URL(report.dataset.url,window.location.href);
+   url.searchParams.set('action','wpvs_dashboard_report');
+   url.searchParams.set('nonce',report.dataset.nonce);
+   url.searchParams.set('wpvs_from',report.dataset.from);
+   url.searchParams.set('wpvs_to',report.dataset.to);
+   if(force)url.searchParams.set('refresh','1');
+   fetch(url.toString(),{credentials:'same-origin',cache:'no-store'}).then(function(response){
+     if(!response.ok)throw new Error('HTTP '+response.status);
+     return response.json();
+   }).then(function(data){
+     if(!data.success||!data.data||typeof data.data.html!=='string')throw new Error('Report failed');
+     report.innerHTML=data.data.html;initChart();
+   }).catch(function(){
+     notice.textContent='Не удалось загрузить отчёт. Нажмите «Пересчитать статистику» для повторной попытки.';
+   }).finally(function(){busy=false;if(refresh)refresh.disabled=false;});
+ }
+ if(refresh)refresh.addEventListener('click',function(){load(true);});
+ if(report&&!document.getElementById('wpvs-chart'))load(false);else initChart();
 }());

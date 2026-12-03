@@ -4,7 +4,7 @@
  * Plugin URI: https://ворд-пресс.рф/plugins/wp-visit-stats/
  * Update URI: https://xn----ctbgf6biedka.xn--p1ai/plugins/wp-visit-stats/
  * Description: Автономная статистика WordPress: посетители, сеансы, просмотры и посещаемость материалов. Резервная базовая аналитика при сбоях Яндекс Метрики.
- * Version: 1.1.1
+ * Version: 1.1.2
  * Author: Valery Molodtsov
  * Author URI: https://ворд-пресс.рф/
  * License: GPL-2.0-or-later
@@ -13,7 +13,7 @@
  * Requires PHP: 7.4
  */
 if (!defined('ABSPATH')) { exit; }
-define('WPVS_VERSION', '1.1.1');
+define('WPVS_VERSION', '1.1.2');
 define('WPVS_FILE', __FILE__);
 define('WPVS_DIR', plugin_dir_path(__FILE__));
 define('WPVS_URL', plugin_dir_url(__FILE__));
@@ -21,6 +21,7 @@ require_once WPVS_DIR . 'includes/class-wpvs-core.php';
 require_once WPVS_DIR . 'includes/class-wpvs-traffic.php';
 require_once WPVS_DIR . 'includes/class-wpvs-goals.php';
 require_once WPVS_DIR . 'includes/class-wpvs-virtual-goals.php';
+require_once WPVS_DIR . 'includes/class-wpvs-funnels.php';
 require_once WPVS_DIR . 'includes/class-wpvs-transfer.php';
 require_once WPVS_DIR . 'includes/class-wpvs-admin.php';
 register_activation_hook(__FILE__, array('WPVS_Core','activate'));

@@ -3,7 +3,7 @@ Contributors: noice-man
 Tags: analytics, visitors, statistics, pageviews, privacy
 Requires at least: 6.0
 Requires PHP: 7.4
-Stable tag: 1.1.1
+Stable tag: 1.1.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -26,6 +26,12 @@ No. Tracking requires your WordPress server, PHP and database to work.
 Yes, use the consent_required option and the JavaScript API documented in docs/SETUP.md.
 
 == Changelog ==
+= 1.1.2 =
+* Добавлен конструктор воронок из виртуальных целей и закрепление до трёх воронок на главной странице.
+* Дашборд загружает отчёт асинхронно, кеширует результаты на пять минут и показывает время расчёта блоков.
+* Упрощён запрос атрибуции источников трафика. Схема БД не изменена.
+* Воронки отображают независимые достижения или сеансы с каждым этапом, без проверки последовательности.
+
 = 1.1.1 =
 * Добавлены виртуальные цели по правилам совпадения, в том числе «Содержит start».
 * Поддержаны условия И/ИЛИ, фильтры по странице, источнику и номеру счётчика.

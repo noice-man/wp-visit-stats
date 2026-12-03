@@ -1,0 +1,3 @@
+# Funnels and dashboard (1.1.2)
+
+Configure 2–5 existing virtual goals, pin up to three funnels. Hits and unique sessions are independent per stage; no ordered/cohort conversion. No data migration. Dashboard fetches reports via authenticated nonce-protected AJAX; a bounded transient stores the last four report ranges for up to five minutes, with a manual refresh. Traffic attribution chooses the earliest UTC timestamp and then lowest ID within the requested range. Timing diagnostics show calculation time for the last snapshot. Cold requests still execute SQL; database size is unchanged. Integration testing on a real WordPress/MySQL installation is required.

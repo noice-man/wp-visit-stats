@@ -8,6 +8,8 @@ final class WPVS_Admin {
         add_action('admin_enqueue_scripts',array(__CLASS__,'assets'));
         add_action('admin_post_wpvs_save_settings',array(__CLASS__,'save_settings'));
         add_action('admin_post_wpvs_save_virtual_goal',array('WPVS_Virtual_Goals','save'));
+        add_action('admin_post_wpvs_save_funnel',array('WPVS_Funnels','save'));
+        add_action('wp_ajax_wpvs_dashboard_report',array(__CLASS__,'ajax_dashboard'));
         add_action('restrict_manage_posts',array(__CLASS__,'list_period'));
         add_filter('the_posts',array(__CLASS__,'preload_counts'),10,2);
         add_action('load-edit.php',array(__CLASS__,'repair_old_attribution'));
@@ -26,12 +28,13 @@ final class WPVS_Admin {
         add_menu_page('WP Visit Stats','Статистика визитов','manage_options','wp-visit-stats',array(__CLASS__,'dashboard'),'dashicons-chart-line',65);
         add_submenu_page('wp-visit-stats','Цели','Цели','manage_options','wp-visit-stats-goals',array(__CLASS__,'goals'));
         add_submenu_page('wp-visit-stats','Виртуальные цели','Виртуальные цели','manage_options','wp-visit-stats-virtual-goals',array(__CLASS__,'virtual_goals'));
+        add_submenu_page('wp-visit-stats','Воронки','Воронки','manage_options','wp-visit-stats-funnels',array('WPVS_Funnels','page'));
         add_submenu_page('wp-visit-stats','Настройки','Настройки','manage_options','wp-visit-stats-settings',array(__CLASS__,'settings'));
         add_submenu_page('wp-visit-stats','Перенос данных','Перенос данных','manage_options','wp-visit-stats-transfer',array('WPVS_Transfer','page'));
     }
     public static function assets($hook) {
         $screen=get_current_screen();
-        if (!$screen || ($screen->id!=='toplevel_page_wp-visit-stats' && $screen->id!=='visit-stats_page_wp-visit-stats-settings' && $screen->base!=='edit')) { return; }
+        if (!$screen || ($screen->id!=='toplevel_page_wp-visit-stats' && strpos($screen->id,'_page_wp-visit-stats-')===false && $screen->base!=='edit')) { return; }
         wp_enqueue_style('wpvs-admin', WPVS_URL.'assets/admin.css',array(),WPVS_VERSION);
         if ($screen->id==='toplevel_page_wp-visit-stats') {
             wp_enqueue_script('wpvs-admin',WPVS_URL.'assets/admin.js',array(),WPVS_VERSION,true);
@@ -211,8 +214,6 @@ final class WPVS_Admin {
     public static function dashboard() {
         if (!current_user_can('manage_options')) { wp_die(esc_html__('Недостаточно прав.')); }
         list($from,$to)=self::dates();
-        $summary=self::summary($from,$to);
-        $days=self::by_day($from,$to);
         echo '<div class="wrap wpvs-wrap"><h1>WP Visit Stats</h1><p class="description">Собственная резервная аналитика WordPress. Данные хранятся на этом сайте и не зависят от Яндекс Метрики.</p>';
         echo '<form method="get" class="wpvs-filter"><input type="hidden" name="page" value="wp-visit-stats" />';
         echo '<label>С <input type="date" required name="wpvs_from" value="'.esc_attr($from).'" /></label> <label>По <input type="date" required name="wpvs_to" value="'.esc_attr($to).'" /></label> ';
@@ -226,21 +227,84 @@ final class WPVS_Admin {
             echo '<a class="button" href="'.esc_url($url).'">'.$count.' дней</a> ';
         }
         echo '</form>';
+        echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page=wp-visit-stats-funnels')).'">Настроить воронки</a> <button type="button" class="button" id="wpvs-report-refresh">Пересчитать статистику</button></p>';
+        echo '<div id="wpvs-dashboard-report" data-url="'.esc_url(admin_url('admin-ajax.php')).'" data-nonce="'.esc_attr(wp_create_nonce('wpvs_dashboard_report')).'" data-from="'.esc_attr($from).'" data-to="'.esc_attr($to).'">';
+        if (isset($_GET['wpvs_sync']) && $_GET['wpvs_sync']==='1') {
+            try {self::dashboard_report($from,$to,false);} catch (RuntimeException $e) {echo '<p>Не удалось рассчитать статистику. Проверьте журнал MySQL.</p>';}
+        } else {
+            echo '<p role="status">Загрузка отчётов за выбранный период…</p><noscript><p><a href="'.esc_url(add_query_arg(array('page'=>'wp-visit-stats','wpvs_from'=>$from,'wpvs_to'=>$to,'wpvs_sync'=>1),admin_url('admin.php'))).'">Загрузить без JavaScript</a></p></noscript>';
+        }
+        echo '</div></div>';
+    }
+    public static function ajax_dashboard() {
+        if (!current_user_can('manage_options')) {wp_send_json_error(array('message'=>'Недостаточно прав'),403);}
+        check_ajax_referer('wpvs_dashboard_report','nonce');
+        list($from,$to)=self::dates();
+        ob_start();
+        try {
+            self::dashboard_report($from,$to,isset($_GET['refresh']) && $_GET['refresh']==='1');
+            $html=ob_get_clean();
+        } catch (RuntimeException $e) {
+            ob_end_clean();
+            wp_send_json_error(array('message'=>'Не удалось рассчитать статистику. Проверьте журнал MySQL.'),500);
+            return;
+        }
+        wp_send_json_success(array('html'=>$html));
+    }
+    /** Cache report results, not raw events or HTML. Bounded to the last four ranges. */
+    private static function dashboard_snapshot($from,$to,$refresh) {
+        global $wpdb;
+        $rules=WPVS_Virtual_Goals::all();
+        $funnels=WPVS_Funnels::all();
+        $key=hash('sha256',serialize(array(WPVS_VERSION,$from,$to,$rules,$funnels,wp_timezone()->getName())));
+        $cache=get_transient('wpvs_dashboard_cache_v112');
+        if (!is_array($cache)) {$cache=array();}
+        if (!$refresh && isset($cache[$key]) && time()-$cache[$key]['generated']<300) {return $cache[$key];}
+        $data=array('timings'=>array());
+        $tasks=array(
+            'summary'=>function()use($from,$to){return self::summary($from,$to);},
+            'days'=>function()use($from,$to){return self::by_day($from,$to);},
+            'funnels'=>function()use($from,$to,$rules,$funnels){return WPVS_Funnels::pinned_reports($from,$to,$rules,$funnels);},
+            'goals'=>function()use($from,$to){return WPVS_Goals::overview($from,$to);},
+            'pages'=>function()use($from,$to){return self::top_pages($from,$to);},
+            'traffic'=>function()use($from,$to){return WPVS_Traffic::query($from,$to);},
+            'recent'=>function()use($from,$to){return self::recent($from,$to);}
+        );
+        foreach(array('device','browser','ref_domain','utm_source') as $field) {
+            $tasks[$field]=function()use($from,$to,$field){return self::breakdown($field,$from,$to);};
+        }
+        foreach($tasks as $name=>$task) {
+            $start=microtime(true);
+            $data[$name]=$task();
+            $data['timings'][$name]=round((microtime(true)-$start)*1000,1);
+            if ($wpdb->last_error) {throw new RuntimeException('WPVS report query failed: '.$name);}
+        }
+        $data['generated']=time();
+        unset($cache[$key]);
+        $cache[$key]=$data;
+        $cache=array_slice($cache,-4,null,true);
+        set_transient('wpvs_dashboard_cache_v112',$cache,600);
+        return $data;
+    }
+    private static function dashboard_report($from,$to,$refresh) {
+        $snapshot=self::dashboard_snapshot($from,$to,$refresh);
+        $summary=$snapshot['summary'];$days=$snapshot['days'];
+        echo '<p class="description">Отчёт рассчитан: '.esc_html(wp_date('d.m.Y H:i:s',$snapshot['generated'])).'. Кеш до 5 минут.</p>';
         echo '<div class="wpvs-kpis">';
         foreach (array('visitors'=>'Посетители','sessions'=>'Сеансы','views'=>'Просмотры страниц') as $key=>$label) {
             echo '<div class="wpvs-kpi"><span>'.esc_html($label).'</span><strong>'.esc_html(number_format_i18n((int)($summary[$key]??0))).'</strong></div>';
         }
         echo '</div>';
+        WPVS_Funnels::render_pinned($snapshot['funnels']);
         echo '<section class="wpvs-panel"><div class="wpvs-panel-top"><h2>Динамика</h2><div class="wpvs-segments" role="group" aria-label="Показатель графика">';
         echo '<button type="button" class="button is-active" data-wpvs-metric="visitors">Посетители</button>';
         echo '<button type="button" class="button" data-wpvs-metric="sessions">Сеансы</button>';
         echo '<button type="button" class="button" data-wpvs-metric="views">Просмотры</button>';
-        echo '</div></div><div id="wpvs-chart" role="img" aria-label="Динамика статистики по дням"></div>';
+        echo '</div></div><div id="wpvs-chart" data-chart="'.esc_attr(wp_json_encode($days)).'" role="img" aria-label="Динамика статистики по дням"></div>';
         echo '<details class="wpvs-chart-data"><summary>Числа по дням</summary><table class="widefat striped"><thead><tr><th>Дата</th><th>Посетители</th><th>Сеансы</th><th>Просмотры</th></tr></thead><tbody>';
         foreach ($days as $d) {echo '<tr><td>'.esc_html($d['date']).'</td><td>'.(int)$d['visitors'].'</td><td>'.(int)$d['sessions'].'</td><td>'.(int)$d['views'].'</td></tr>';}
         echo '</tbody></table></details></section>';
-        wp_add_inline_script('wpvs-admin','window.WPVS_CHART='.wp_json_encode($days).';','before');
-        $goals=WPVS_Goals::overview($from,$to);
+        $goals=$snapshot['goals'];
         echo '<section class="wpvs-panel"><div class="wpvs-panel-top"><h2>Цели</h2><a class="button" href="'.esc_url(add_query_arg(array('page'=>'wp-visit-stats-goals','wpvs_from'=>$from,'wpvs_to'=>$to),admin_url('admin.php'))).'">Подробный отчёт</a></div>';
         echo '<p class="description">Вызовы целей на сайте: события WP Visit Stats и зеркалированные вызовы JavaScript API Метрики. Это не подтверждение успешной обработки события Яндексом.</p>';
         if (!$goals) {echo '<p>За выбранный период целей пока нет.</p>';} else {
@@ -250,7 +314,7 @@ final class WPVS_Admin {
         }
         echo '</section>';
         echo '<section class="wpvs-panel"><h2>Посещаемость материалов</h2><table class="widefat striped"><thead><tr><th>Материал</th><th>Посетители</th><th>Просмотры</th></tr></thead><tbody>';
-        foreach (self::top_pages($from,$to) as $item) {
+        foreach ($snapshot['pages'] as $item) {
             $id=(int)$item['post_id'];
             $title=get_the_title($id) ?: 'Материал #'.$id;
             $link=get_edit_post_link($id);
@@ -259,7 +323,7 @@ final class WPVS_Admin {
         echo '</tbody></table></section>';
         // Sessions are assigned by the first registered hit in each session,
         // not by each pageview referrer (which would count internal navigation).
-        $traffic=WPVS_Traffic::query($from,$to);
+        $traffic=$snapshot['traffic'];
         echo '<section class="wpvs-panel wpvs-sources"><div class="wpvs-panel-top"><h2>Источники трафика</h2><span class="wpvs-sources-total">'.esc_html(number_format_i18n($traffic['total'])).' сеансов</span></div>';
         echo '<p class="description">Канал определяется по UTM-меткам и источнику первого зафиксированного просмотра сеанса. Данные за выбранный период, включая ранее накопленную историю.</p>';
         if (!$traffic['total']) {
@@ -288,7 +352,7 @@ final class WPVS_Admin {
         echo '<div class="wpvs-breakdowns">';
         foreach (array('device'=>'Устройства','browser'=>'Браузеры','ref_domain'=>'Домены Referrer (все просмотры)','utm_source'=>'UTM source') as $field=>$label) {
             echo '<section class="wpvs-panel"><h2>'.esc_html($label).'</h2><table class="widefat striped"><tbody>';
-            foreach (self::breakdown($field,$from,$to) as $row) {
+            foreach ($snapshot[$field] as $row) {
                 echo '<tr><td>'.esc_html($row['label'] ?: (in_array($field,array('device','browser'),true)?'Не определено':'Прямые / не указано')).'</td><td class="wpvs-numeric">'.esc_html(number_format_i18n((int)$row['views'])).'</td></tr>';
             }
             echo '</tbody></table></section>';
@@ -296,13 +360,15 @@ final class WPVS_Admin {
         echo '</div>';
         echo '<section class="wpvs-panel"><h2>Последние просмотры</h2><p>Без IP, полного User-Agent и идентификаторов посетителей. URL без GET-параметров.</p>';
         echo '<table class="widefat striped"><thead><tr><th>Время (UTC)</th><th>Страница</th><th>Источник</th><th>Устройство</th><th>Браузер</th></tr></thead><tbody>';
-        foreach (self::recent($from,$to) as $row) {
+        foreach ($snapshot['recent'] as $row) {
             echo '<tr><td>'.esc_html($row['created_at']).'</td><td>'.esc_html($row['path']).'</td><td>'.esc_html($row['ref_domain']?:'—').'</td><td>'.esc_html($row['device']).'</td><td>'.esc_html($row['browser']).'</td></tr>';
         }
         echo '</tbody></table></section>';
         echo '<p class="wpvs-small">Уникальные посетители определяются по first-party cookie, сеансы — по 30 минутам отсутствия активности. Данные включают только успешно зарегистрированные браузерные просмотры. Отчёт не является полной заменой Яндекс Метрики.</p>';
         echo '<p><a href="'.esc_url(admin_url('admin.php?page=wp-visit-stats-settings')).'">Настройки</a> · <a target="_blank" rel="noopener noreferrer" href="https://ворд-пресс.рф/solutions/wp-visit-stats-wordpress-setup/">Инструкция</a></p>';
-        echo '</div>';
+        echo '<details class="wpvs-panel"><summary>Диагностика расчёта отчёта</summary><table class="widefat striped"><thead><tr><th>Блок</th><th>Время расчёта, мс</th></tr></thead><tbody>';
+        foreach($snapshot['timings'] as $key=>$ms) {echo '<tr><td>'.esc_html($key).'</td><td>'.esc_html(number_format_i18n($ms,1)).'</td></tr>';}
+        echo '</tbody></table><p>Время последнего расчёта, не время загрузки кешированного отчёта.</p></details>';
     }
     public static function virtual_goals() {
         if (!current_user_can('manage_options')) { wp_die('Недостаточно прав',403); }
