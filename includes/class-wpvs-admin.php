@@ -279,6 +279,14 @@ final class WPVS_Admin {
             $data['timings'][$name]=round((microtime(true)-$start)*1000,1);
             if ($wpdb->last_error) {throw new RuntimeException('WPVS report query failed: '.$name);}
         }
+        // Metadata only; do not COUNT(*) just to estimate physical storage.
+        $data['storage']=array();
+        foreach(array(WPVS_Core::table(),WPVS_Goals::table()) as $table) {
+            $row=$wpdb->get_row($wpdb->prepare('SHOW TABLE STATUS LIKE %s',$wpdb->esc_like($table)),ARRAY_A);
+            if (is_array($row) && isset($row['Data_length'],$row['Index_length'])) {
+                $data['storage'][]=array('name'=>$table,'data'=>(int)$row['Data_length'],'indexes'=>(int)$row['Index_length']);
+            }
+        }
         $data['generated']=time();
         unset($cache[$key]);
         $cache[$key]=$data;
@@ -368,7 +376,14 @@ final class WPVS_Admin {
         echo '<p><a href="'.esc_url(admin_url('admin.php?page=wp-visit-stats-settings')).'">Настройки</a> · <a target="_blank" rel="noopener noreferrer" href="https://ворд-пресс.рф/solutions/wp-visit-stats-wordpress-setup/">Инструкция</a></p>';
         echo '<details class="wpvs-panel"><summary>Диагностика расчёта отчёта</summary><table class="widefat striped"><thead><tr><th>Блок</th><th>Время расчёта, мс</th></tr></thead><tbody>';
         foreach($snapshot['timings'] as $key=>$ms) {echo '<tr><td>'.esc_html($key).'</td><td>'.esc_html(number_format_i18n($ms,1)).'</td></tr>';}
-        echo '</tbody></table><p>Время последнего расчёта, не время загрузки кешированного отчёта.</p></details>';
+        echo '</tbody></table><p>Время последнего расчёта, не время загрузки кешированного отчёта.</p>';
+        echo '<h3>Физический объём таблиц MySQL</h3>';
+        if (empty($snapshot['storage'])) {echo '<p>Метаданные таблиц недоступны.</p>';} else {
+            echo '<table class="widefat striped"><thead><tr><th>Таблица</th><th>Данные, МиБ</th><th>Индексы, МиБ</th><th>Всего, МиБ</th></tr></thead><tbody>';
+            foreach($snapshot['storage'] as $s) {echo '<tr><td>'.esc_html($s['name']).'</td><td>'.esc_html(number_format_i18n($s['data']/1048576,1)).'</td><td>'.esc_html(number_format_i18n($s['indexes']/1048576,1)).'</td><td>'.esc_html(number_format_i18n(($s['data']+$s['indexes'])/1048576,1)).'</td></tr>';}
+            echo '</tbody></table><p>Приблизительные значения MySQL по метаданным таблиц.</p>';
+        }
+        echo '</details>';
     }
     public static function virtual_goals() {
         if (!current_user_can('manage_options')) { wp_die('Недостаточно прав',403); }
