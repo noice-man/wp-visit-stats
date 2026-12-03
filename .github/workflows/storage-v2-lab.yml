@@ -38,3 +38,6 @@ jobs:
           for f in tests/*.php; do php "$f"; done
           for f in tests/*.js; do node "$f"; done
       - run: php tests/integration/storage-v2.php
+      - name: Reset dedicated CI database for retirement scenario
+        run: php -r '$c=new mysqli("127.0.0.1","root","wpvs-test","",3306); $c->query("DROP DATABASE wpvs"); $c->query("CREATE DATABASE wpvs");'
+      - run: WPVS_TEST_RETIRE=1 php tests/integration/storage-v2.php

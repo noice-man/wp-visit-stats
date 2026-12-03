@@ -83,7 +83,7 @@ final class WPVS_Storage_Cutover {
     public static function assert_writable() {
         $phase=self::phase();
         if (!$phase||$phase==='legacy'||$phase==='rolled_back') {return;}
-        if (!self::configured()||$phase!=='compact') {throw new RuntimeException('Cutover lab transition blocks writes');}
+        if (!self::configured()||!in_array($phase,array('compact','retired','compact_final'),true)) {throw new RuntimeException('Cutover lab transition blocks writes');}
     }
     public static function activate($stopped=false) {
         self::require_stopped($stopped);
@@ -174,6 +174,67 @@ final class WPVS_Storage_Cutover {
             $s['phase']='rolled_back';$s['rolled_back_at']=gmdate('c');return self::save($s);
         });
     }
+    /** Retire an exactly synchronized legacy snapshot without deleting it.
+     * Requires the same complete reverse verification as rollback. All writers
+     * must stay stopped. Empty legacy schemas preserve text metadata for reports. */
+    public static function retire_verified($stopped=false,$confirmed=false) {
+        self::require_stopped($stopped);
+        if (!$confirmed) {throw new RuntimeException('Confirm ending the live rollback window');}
+        return self::lock(function(){
+            if (self::phase()!=='rolling_back') {throw new RuntimeException('Complete reverse synchronization and verification first');}
+            $s=self::state();self::assert_capture();self::forward_empty();self::reverse_empty();
+            if (empty($s['verification']['events']['done'])||empty($s['verification']['goals']['done'])) {throw new RuntimeException('Complete both full verifications');}
+            global $wpdb;$renames=array();$retired=array();
+            foreach(array('events','goals') as $k) {
+                $legacy=self::legacy($k);$empty=self::table('empty_'.$k);$backup=self::table('retired_'.$k);
+                foreach(array($empty,$backup) as $t) {
+                    if (self::scalar('SHOW TABLES LIKE %s',array($wpdb->esc_like($t)))!==null) {throw new RuntimeException('Retirement table already exists');}
+                }
+                $retired[$k]=$backup;
+                $renames[]="{$legacy} TO {$backup}";$renames[]="{$empty} TO {$legacy}";
+            }
+            $s['phase']='retiring';$s['retired_tables']=$retired;self::save($s);
+            // On DDL failure stay fail-closed. No source table is deleted here.
+            foreach(array('events','goals') as $k) {self::query('CREATE TABLE '.self::table('empty_'.$k).' LIKE '.self::legacy($k));}
+            self::query('RENAME TABLE '.implode(', ',$renames));
+            foreach(array('events','goals') as $k) {
+                $legacy=self::legacy($k);$view=self::table('read_'.$k);$backup=$retired[$k];
+                if ((int)self::scalar("SELECT COUNT(*) FROM {$legacy}")!==0||
+                    (string)self::scalar("SELECT COUNT(*) FROM {$view}")!==(string)self::scalar("SELECT COUNT(*) FROM {$backup}")) {throw new RuntimeException('Retirement postcondition failed');}
+            }
+            // The forward triggers remain attached to retired snapshot tables.
+            // Reverse capture is no longer needed; the snapshot is now point-in-time.
+            foreach(self::triggers() as $name=>$spec) {self::query("DROP TRIGGER {$name}");}
+            $s['phase']='retired';$s['retired_at']=gmdate('c');
+            return self::save($s);
+        });
+    }
+    /** Explicit final release of retired snapshot only, not active facts.
+     * The operator must independently verify a restorable backup of the snapshot
+     * AND current compact store. This is not a backup-validation service. */
+    public static function release_retired($stopped=false,$backup_confirmed=false) {
+        self::require_stopped($stopped);
+        if (!$backup_confirmed) {throw new RuntimeException('Confirm independently verified backups of current compact store and retired snapshot');}
+        return self::lock(function(){
+            if (self::phase()!=='retired') {throw new RuntimeException('Retired phase required');}
+            $s=self::state();self::forward_empty();self::reverse_empty();
+            $tables=array();$bytes=0;global $wpdb;
+            foreach(array('events','goals') as $k) {
+                $legacy=self::legacy($k);$retired=self::table('retired_'.$k);
+                if (($s['retired_tables'][$k]??'')!==$retired||(int)self::scalar("SELECT COUNT(*) FROM {$legacy}")!==0) {throw new RuntimeException('Unexpected retired schema state');}
+                $row=self::rows('SHOW TABLE STATUS LIKE %s',array($wpdb->esc_like($retired)));
+                if (count($row)!==1) {throw new RuntimeException('Retired table missing');}
+                $bytes+=(int)$row[0]['Data_length']+(int)$row[0]['Index_length'];$tables[]=$retired;
+            }
+            // Retiring is irreversible after this operation. Never drop active or
+            // metadata-only tables. Queues remain small diagnostic tables.
+            $s['phase']='releasing';self::save($s);
+            self::query('DROP TABLE '.implode(', ',$tables));
+            $s['phase']='compact_final';$s['released_at']=gmdate('c');$s['retired_estimated_bytes']=$bytes;
+            $s['release_note']='Table metadata estimate, not guaranteed filesystem space reclaimed.';
+            return self::save($s);
+        });
+    }
     public static function status() {
         $s=self::state();$s['phase']=self::phase();
         if (in_array($s['phase'],array('compact','rolling_back','rolled_back'),true)) {
@@ -193,6 +254,8 @@ final class WPVS_Storage_Cutover {
                     case 'drain':$r=self::drain($k,$limit,$stop);break;
                     case 'verify':$r=self::verify_next($k,$limit,$stop);break;
                     case 'finish-rollback':$r=self::finish_rollback($stop);break;
+                    case 'retire':$r=self::retire_verified($stop,!empty($assoc['end-rollback-window']));break;
+                    case 'release-retired':$r=self::release_retired($stop,!empty($assoc['backups-verified']));break;
                     case 'status':$r=self::status();break;
                     default:throw new RuntimeException('Unknown command');
                 }

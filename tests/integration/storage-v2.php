@@ -324,6 +324,36 @@ check(WPVS_Storage_Cutover::status()['pending']['goals']===2,'reverse queue reta
 sql("DROP TRIGGER test_reverse_failure");
 foreach(array('events','goals') as $k){do{$v=WPVS_Storage_Cutover::drain($k,1,true);}while($v['pending']);}
 foreach(array('events','goals') as $k){do{$v=WPVS_Storage_Cutover::verify_next($k,2,true);}while(!$v['done']);}
+if (getenv('WPVS_TEST_RETIRE')==='1') {
+    $failed=false;try{WPVS_Storage_Cutover::retire_verified(true,false);}catch(RuntimeException $e){$failed=true;}
+    check($failed,'retirement confirmation required');
+    $expected=WPVS_Storage_Reports::canonical((new WPVS_Storage_Reports(true))->summary('2026-12-01','2026-12-05'));
+    check(WPVS_Storage_Cutover::retire_verified(true,true)['phase']==='retired','verified snapshot retired');
+    check(WPVS_Storage_Adapter::compact(),'compact routing retained');
+    foreach(array('events','goals') as $k) {
+        check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_'.$k)===0,'empty legacy metadata table');
+        check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_retired_'.$k)===(int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_'.$k),'retired snapshot count');
+    }
+    check(WPVS_Storage_Reports::canonical((new WPVS_Storage_Reports(true))->summary('2026-12-01','2026-12-05'))===$expected,'compact reports survive retirement');
+    $newEvent=array_replace($event,array('event_uid'=>hash('sha256','after-retirement')));
+    check(WPVS_Storage_Adapter::insert_live('events',$newEvent,array())===1,'writes continue after retirement');
+    check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_reverse_queue')===0,'reverse capture removed');
+    $failed=false;try{WPVS_Storage_Cutover::begin_rollback(true);}catch(RuntimeException $e){$failed=true;}
+    check($failed,'live rollback window ended');
+    $failed=false;try{WPVS_Storage_Cutover::release_retired(true,false);}catch(RuntimeException $e){$failed=true;}
+    check($failed,'release needs separate backup confirmation');
+    // Disposable fixture only: acknowledge simulated independent backups.
+    check(WPVS_Storage_Cutover::release_retired(true,true)['phase']==='compact_final','release retired snapshots');
+    foreach(array('events','goals') as $k) {
+        check($wpdb->get_var("SHOW TABLES LIKE 'wp_wpvs_v2_retired_{$k}'")===null,'retired table dropped');
+        check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_'.$k)===0,'metadata table retained');
+    }
+    check(WPVS_Storage_Adapter::compact(),'compact final route');
+    check((int)(new WPVS_Storage_Reports(true))->summary('2026-12-05','2026-12-05')['views']===2,'new compact writes preserved');
+    check(WPVS_Storage_Adapter::insert_live('events',array_replace($event,array('event_uid'=>hash('sha256','after-release'))),array())===1,'writes continue after final release');
+    echo "OK: verified retirement, empty metadata schemas, separate release guard, compact reports and writes after release\n";
+    exit(0);
+}
 check(WPVS_Storage_Cutover::finish_rollback(true)['phase']==='rolled_back','rollback routing after full verify');
 check(!WPVS_Storage_Adapter::compact(),'legacy routing restored');
 check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_events WHERE local_day='2026-12-05'")===1,'post-cutover event preserved');
