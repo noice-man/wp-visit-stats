@@ -80,6 +80,7 @@ final class WPVS_Storage_V2 {
         return $ddl;
     }
     public static function init() {
+        if (get_option('wpvs_v2_online_state',false)!==false) {throw new RuntimeException('Online laboratory already exists.');}
         if (get_option(self::STATE,false)!==false) {throw new RuntimeException('Lab already initialized; use status or copy.');}
         // Never reuse an unknown or partially initialized table.
         global $wpdb;
@@ -97,6 +98,7 @@ final class WPVS_Storage_V2 {
         return $state;
     }
     private static function state() {
+        if (get_option('wpvs_v2_online_state',false)!==false) {throw new RuntimeException('Frozen-copy commands unavailable in online laboratory.');}
         $state=get_option(self::STATE,false);
         if (!is_array($state)||($state['version']??0)!==1) {throw new RuntimeException('Initialize the lab first.');}
         return $state;
@@ -116,7 +118,7 @@ final class WPVS_Storage_V2 {
         }
         return $out;
     }
-    private static function compare_range($kind,$lo,$hi) {
+    private static function compare_rows($kind,$range,$target_range) {
         $src=self::source($kind);$target=self::table($kind);
         $joins=' LEFT JOIN '.self::table('visitors').' v ON v.id=n.visitor_id LEFT JOIN '.self::table('sessions').' s ON s.id=n.session_id LEFT JOIN '.self::table('pages').' p ON p.id=n.page_id';
         $pairs=array('r.event_uid'=>'LOWER(HEX(n.event_uid))','r.created_at'=>'n.created_at','r.local_day'=>'n.local_day','r.visitor_hash'=>'LOWER(HEX(v.hash))','r.visitor_key'=>'LOWER(HEX(v.portable))','r.session_hash'=>'LOWER(HEX(s.hash))','r.session_key'=>'LOWER(HEX(s.portable))','r.post_id'=>'p.post_id','r.path'=>'p.path');
@@ -131,16 +133,16 @@ final class WPVS_Storage_V2 {
             $pairs['r.goal_name']='g.goal_name';$pairs['r.counter_id']='n.counter_id';$pairs['r.source']='n.source';$missing[]='g.id IS NULL';
         }
         foreach($pairs as $left=>$right) {$missing[]="NOT (CAST({$left} AS BINARY) <=> CAST({$right} AS BINARY))";}
-        $range="r.id>{$lo} AND r.id<={$hi}";
         $bad=(int)self::scalar("SELECT COUNT(*) FROM {$src} r LEFT JOIN {$target} n ON n.id=r.id {$joins} WHERE {$range} AND (".implode(' OR ',$missing).")");
-        $extra=(int)self::scalar("SELECT COUNT(*) FROM {$target} n LEFT JOIN {$src} r ON r.id=n.id WHERE n.id>{$lo} AND n.id<={$hi} AND r.id IS NULL");
+        $extra=(int)self::scalar("SELECT COUNT(*) FROM {$target} n LEFT JOIN {$src} r ON r.id=n.id WHERE {$target_range} AND r.id IS NULL");
         return $bad+$extra;
     }
-    private static function batch($kind,$lo,$hi) {
-        $src=self::source($kind);$target=self::table($kind);$range="r.id>{$lo} AND r.id<={$hi}";
-        self::q('START TRANSACTION');
-        try {
-            self::assert_hashes($src,$range);
+    private static function compare_range($kind,$lo,$hi) {
+        return self::compare_rows($kind,"r.id>{$lo} AND r.id<={$hi}","n.id>{$lo} AND n.id<={$hi}");
+    }
+    private static function populate($kind,$range) {
+        $src=self::source($kind);$target=self::table($kind);
+        self::assert_hashes($src,$range);
             foreach(self::maps($kind) as $name=>$map) {
                 $table=self::table($name);
                 $columns=implode(',',array_map(function($x){return "\x60{$x}\x60";},array_keys($map)));
@@ -151,9 +153,42 @@ final class WPVS_Storage_V2 {
             if ($kind==='events') {$columns.=',source_id,agent_id';$values.=',d_sources.id,d_agents.id';}
             else {$columns.=',name_id,counter_id,source';$values.=',d_names.id,r.counter_id,r.source';}
             self::q("INSERT INTO {$target} ({$columns}) SELECT {$values} FROM {$src} r ".self::joins($kind)." WHERE {$range} ON DUPLICATE KEY UPDATE id={$target}.id");
+    }
+    private static function batch($kind,$lo,$hi) {
+        self::q('START TRANSACTION');
+        try {
+            self::populate($kind,"r.id>{$lo} AND r.id<={$hi}");
             if (self::compare_range($kind,$lo,$hi)!==0) {throw new RuntimeException('Roundtrip mismatch in '.$kind.' '.$lo.'..'.$hi);}
             self::q('COMMIT');
         } catch (Throwable $e) {self::q('ROLLBACK');throw $e;}
+    }
+    /**
+     * Online shadow reconciliation. Caller serializes workers; queue consumption,
+     * source locks, shadow changes and dirty dates commit in one transaction.
+     * Lock conflicts roll back the entire batch; never acknowledge on failure.
+     */
+    public static function reconcile($kind,$ids,$consume=false) {
+        $src=self::source($kind);$target=self::table($kind);
+        if (!$ids||count($ids)>10000) {throw new InvalidArgumentException('Invalid reconcile batch');}
+        foreach($ids as $id) {if (!preg_match('/^[1-9][0-9]{0,19}$/D',(string)$id)) {throw new InvalidArgumentException('Invalid row ID');}}
+        $list=implode(',',array_unique($ids));$range="r.id IN ({$list})";
+        $queue=self::table('change_queue');$dirty=self::table('dirty_days');
+        self::q('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        self::q('START TRANSACTION');
+        try {
+            if ($consume) {self::rows("SELECT row_id FROM {$queue} WHERE kind='{$kind}' AND row_id IN ({$list}) ORDER BY row_id FOR UPDATE");}
+            self::rows("SELECT id FROM {$src} WHERE id IN ({$list}) ORDER BY id FOR UPDATE");
+            // Include both previous and current dates (e.g. imported/edited event date).
+            foreach(array($target,$src) as $table) {
+                self::q("INSERT INTO {$dirty} (local_day) SELECT DISTINCT local_day FROM {$table} WHERE id IN ({$list}) ON DUPLICATE KEY UPDATE local_day=VALUES(local_day)");
+            }
+            self::q("DELETE FROM {$target} WHERE id IN ({$list})");
+            self::populate($kind,$range);
+            if (self::compare_rows($kind,$range,"n.id IN ({$list})")!==0) {throw new RuntimeException('Online shadow roundtrip mismatch');}
+            if ($consume) {self::q("DELETE FROM {$queue} WHERE kind='{$kind}' AND row_id IN ({$list})");}
+            self::q('COMMIT');
+        } catch(Throwable $e) {self::q('ROLLBACK');throw $e;}
+        return count(array_unique($ids));
     }
     /** One bounded chunk per invocation; committed chunks can be safely replayed. */
     public static function copy($kind,$limit=2000) {
