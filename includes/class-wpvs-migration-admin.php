@@ -33,6 +33,50 @@ final class WPVS_Migration_Admin {
         $clean=$state===false&&!$new&&get_option(WPVS_Storage_V2::STATE,false)===false&&get_option(WPVS_Storage_Writer::OPTION,false)===false&&get_option(WPVS_Storage_Rollups::OPTION,false)===false;
         return array('version'=>$version,'family_ok'=>$family_ok,'engines_ok'=>$engines_ok,'clean'=>$clean,'can_init'=>$family_ok&&$engines_ok&&$clean,'legacy'=>$old,'compact'=>$new,'legacy_bytes'=>$bytes,'recommended_extra_bytes'=>$bytes*2,'db_free_bytes'=>null,'privileges_verified'=>false);
     }
+    /** Read-only deployment inventory. No DDL probes, tracking changes or credentials.
+     * An inventory is not production authorization or proof of privileges/backup. */
+    public static function deployment_inventory() {
+        global $wpdb;
+        $p=self::preflight();
+        $legacy=array(WPVS_Core::table(),WPVS_Goals::table());
+        $server=self::rows('SELECT @@innodb_file_per_table file_per_table,@@innodb_page_size page_size,@@innodb_buffer_pool_size buffer_pool,@@SESSION.sql_mode sql_mode')[0];
+        $cols=self::rows('SELECT TABLE_NAME,COLUMN_NAME,DATA_TYPE,CHARACTER_SET_NAME,COLLATION_NAME,IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN (%s,%s) ORDER BY TABLE_NAME,ORDINAL_POSITION',$legacy);
+        $indexes=self::rows('SELECT TABLE_NAME,INDEX_NAME,NON_UNIQUE,SEQ_IN_INDEX,COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN (%s,%s) ORDER BY TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX',$legacy);
+        $triggers=self::rows('SELECT EVENT_OBJECT_TABLE,TRIGGER_NAME,EVENT_MANIPULATION,ACTION_TIMING FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND EVENT_OBJECT_TABLE IN (%s,%s) ORDER BY EVENT_OBJECT_TABLE,TRIGGER_NAME',$legacy);
+        $required=array('id','event_uid','created_at','local_day','visitor_hash','visitor_key','session_hash','session_key','post_id','path');
+        $extra=array(array('ref_domain','utm_source','utm_medium','utm_campaign','device','browser'),array('goal_name','counter_id','source'));
+        $missing=array();$uid_unique=array();
+        foreach($legacy as $i=>$table) {
+            $available=array_column(array_filter($cols,function($r)use($table){return $r['TABLE_NAME']===$table;}),'COLUMN_NAME');
+            $missing[$table]=array_values(array_diff(array_merge($required,$extra[$i]),$available));
+            $groups=array();foreach($indexes as $r) {if ($r['TABLE_NAME']===$table&&(int)$r['NON_UNIQUE']===0) {$groups[$r['INDEX_NAME']][]=$r['COLUMN_NAME'];}}
+            $uid_unique[$table]=in_array(array('event_uid'),$groups,true);
+        }
+        $checks=array(
+            'tested_engine'=>$p['family_ok'],
+            'innodb'=>$p['engines_ok'],
+            'no_existing_v2_tables_or_state'=>$p['clean'],
+            'legacy_columns_present'=>!array_filter($missing),
+            'legacy_uid_unique'=>!in_array(false,$uid_unique,true),
+            'no_existing_source_triggers_visible'=>!$triggers,
+            'strict_sql_mode'=>strpos((string)$server['sql_mode'],'STRICT_')!==false,
+            'php_tested_family'=>PHP_VERSION_ID>=80200&&PHP_VERSION_ID<80300,
+            'zip_available'=>class_exists('ZipArchive'),
+            'gzip_available'=>function_exists('gzopen')
+        );
+        return array('schema'=>1,'wordpress_version'=>get_bloginfo('version'),'php_version'=>PHP_VERSION,'database'=>$p,'server'=>$server,'checks'=>$checks,
+            'missing_columns'=>$missing,'legacy_columns'=>$cols,'legacy_indexes'=>$indexes,'visible_source_triggers'=>$triggers,
+            'observed_checks_pass'=>!in_array(false,$checks,true),
+            'unverified'=>array('database_free_disk_bytes','effective_ddl_trigger_view_grants','backup_restore_test','external_writer_quiescence','hosting_limits','production_release_authorization'),
+            'production_ready'=>false,'note'=>'Read-only inventory. Trigger visibility depends on grants. No raw event data, DB credentials or trigger bodies included.');
+    }
+    public static function register_cli() {
+        if (!defined('WP_CLI')||!WP_CLI) {return;}
+        WP_CLI::add_command('wpvs storage-inventory',function(){
+            try {WP_CLI::log(wp_json_encode(self::deployment_inventory(),JSON_PRETTY_PRINT));}
+            catch(Throwable $e) {WP_CLI::error('Storage inventory unavailable: '.$e->getMessage());}
+        });
+    }
     public static function progress($part) {
         if (!empty($part['done'])) {return 100.0;}
         $max=(float)($part['max_id']??0);$cursor=(float)($part['cursor']??0);

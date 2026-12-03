@@ -20,6 +20,10 @@ switch($stage){
         expect(!WPVS_Storage_Adapter::compact(),'legacy routing after replacing files');
         expect(count_table('wpvs_events')===1&&count_table('wpvs_goals')===2,'existing data survived upgrade');
         expect(WPVS_Migration_Admin::preflight()['can_init'],'migration preflight with real wpdb');
+        $inventory=WPVS_Migration_Admin::deployment_inventory();
+        expect($inventory['checks']['legacy_columns_present']&&$inventory['checks']['legacy_uid_unique'],'read-only schema and UID inventory');
+        expect($inventory['checks']['no_existing_source_triggers_visible']&&!$inventory['production_ready'],'inventory cannot authorize production');
+        expect(count_table('wpvs_events')===1&&count_table('wpvs_goals')===2,'inventory does not mutate history');
         WPVS_Migration_Admin::dispatch('start',true);
         foreach(array('events','goals') as $k){
             do{$part=WPVS_Storage_Online::backfill($k,100);}while(!$part['done']);
