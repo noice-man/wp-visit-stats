@@ -30,7 +30,11 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.2'
-          extensions: mysqli
+          extensions: mysqli, zip
           coverage: none
-      - run: php -l includes/class-wpvs-storage-v2.php
-      - run: php tests/storage-v2-integration.php
+      - run: find . -name '*.php' -print0 | xargs -0 -n1 php -l
+      - run: |
+          set -euo pipefail
+          for f in tests/*.php; do php "$f"; done
+          for f in tests/*.js; do node "$f"; done
+      - run: php tests/integration/storage-v2.php
