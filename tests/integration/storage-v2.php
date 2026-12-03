@@ -353,3 +353,43 @@ check(!WPVS_Transfer::maybe_install(),'no legacy install fallback');
 check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_events')===0,'legacy remains empty');
 $GLOBALS['options'][WPVS_Storage_Adapter::OPTION]='ready';
 echo "OK: compact adapter routing, preparation guard, NDJSON, dashboard, analytics ZIP, cleanup and fail-closed behavior\n";
+
+// The direct worker handles one small identity batch and one dirty date per tick.
+require dirname(__DIR__,2).'/includes/class-wpvs-storage-worker.php';
+check(!WPVS_Storage_Rollups::ready($from,$to),'rollups unavailable before worker');
+for($i=0;$i<15;$i++){
+    $tick=WPVS_Storage_Worker::tick();
+    check($tick['mode']==='direct'&&$tick['ok'],'direct worker tick');
+    check(($tick['operations']['link']['updated']??0)<=250,'bounded identity work');
+    if ((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_identity_links')===0&&(int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_dirty_days')===0) {break;}
+}
+check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_identity_links')===0,'worker drains deferred links');
+check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_dirty_days')===0,'worker rebuilds dirty dates');
+check(WPVS_Storage_Rollups::ready($from,$to),'direct daily coverage');
+$before=WPVS_Storage_Adapter::snapshot(function()use($from,$to){
+    $reader=WPVS_Storage_Adapter::reader();
+    $raw=new WPVS_Storage_Reports(true,false);
+    foreach(array('daily','goals','traffic') as $method){
+        check(WPVS_Storage_Reports::canonical($reader->$method($from,$to))===WPVS_Storage_Reports::canonical($raw->$method($from,$to)),'snapshot rollup parity '.$method);
+    }
+    foreach(array('device','browser','ref_domain','utm_source') as $field){
+        check(WPVS_Storage_Reports::canonical($reader->breakdown($field,$from,$to))===WPVS_Storage_Reports::canonical($raw->breakdown($field,$from,$to)),'snapshot breakdown '.$field);
+    }
+    return $reader->summary($from,$to);
+});
+$viewRow['event_uid']=hash('sha256','adapter-dirty-new');
+check(WPVS_Storage_Adapter::insert_live('events',$viewRow,array())===1,'new live write after rollups');
+check(!WPVS_Storage_Rollups::ready($to,$to),'direct write invalidates day');
+check(WPVS_Storage_Rollups::ready($from,$from),'unchanged day ready');
+WPVS_Storage_Adapter::snapshot(function()use($from,$to,$before){
+    $reader=WPVS_Storage_Adapter::reader();$raw=new WPVS_Storage_Reports(true,false);
+    check(WPVS_Storage_Reports::canonical($reader->daily($from,$to))===WPVS_Storage_Reports::canonical($raw->daily($from,$to)),'dirty day falls back');
+    check((int)$reader->summary($from,$to)['views']===(int)$before['views']+1,'fresh snapshot counts new hit');
+});
+$tick=WPVS_Storage_Worker::tick();check($tick['ok']&&$tick['operations']['rollup']['day']===$to,'only changed day rebuilt');
+check(WPVS_Storage_Rollups::ready($from,$to),'coverage restored');
+check(get_option(WPVS_Storage_Worker::STATUS)['ok'],'worker status saved');
+$failed=false;try{WPVS_Storage_Adapter::snapshot(function(){throw new RuntimeException('test snapshot abort');});}catch(RuntimeException $e){$failed=true;}
+check($failed,'snapshot error propagates');
+check(WPVS_Storage_Adapter::snapshot(function(){return 7;})===7,'snapshot can reopen after rollback');
+echo "OK: bounded direct worker, dirty-date invalidation, consistent snapshot, rollup fallback and rebuild\n";
