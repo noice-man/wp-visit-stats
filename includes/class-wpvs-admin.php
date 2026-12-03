@@ -9,6 +9,7 @@ final class WPVS_Admin {
         add_action('admin_post_wpvs_save_settings',array(__CLASS__,'save_settings'));
         add_action('admin_post_wpvs_save_virtual_goal',array('WPVS_Virtual_Goals','save'));
         add_action('admin_post_wpvs_save_funnel',array('WPVS_Funnels','save'));
+        add_action('admin_post_wpvs_export_analytics',array('WPVS_Analytics_Export','download'));
         add_action('wp_ajax_wpvs_dashboard_report',array(__CLASS__,'ajax_dashboard'));
         add_action('restrict_manage_posts',array(__CLASS__,'list_period'));
         add_filter('the_posts',array(__CLASS__,'preload_counts'),10,2);
@@ -29,6 +30,7 @@ final class WPVS_Admin {
         add_submenu_page('wp-visit-stats','Цели','Цели','manage_options','wp-visit-stats-goals',array(__CLASS__,'goals'));
         add_submenu_page('wp-visit-stats','Виртуальные цели','Виртуальные цели','manage_options','wp-visit-stats-virtual-goals',array(__CLASS__,'virtual_goals'));
         add_submenu_page('wp-visit-stats','Воронки','Воронки','manage_options','wp-visit-stats-funnels',array('WPVS_Funnels','page'));
+        add_submenu_page('wp-visit-stats','Экспорт аналитики','Экспорт аналитики','manage_options','wp-visit-stats-analytics-export',array('WPVS_Analytics_Export','page'));
         add_submenu_page('wp-visit-stats','Настройки','Настройки','manage_options','wp-visit-stats-settings',array(__CLASS__,'settings'));
         add_submenu_page('wp-visit-stats','Перенос данных','Перенос данных','manage_options','wp-visit-stats-transfer',array('WPVS_Transfer','page'));
     }
@@ -265,7 +267,7 @@ final class WPVS_Admin {
             'summary'=>function()use($from,$to){return self::summary($from,$to);},
             'days'=>function()use($from,$to){return self::by_day($from,$to);},
             'funnels'=>function()use($from,$to,$rules,$funnels){return WPVS_Funnels::pinned_reports($from,$to,$rules,$funnels);},
-            'goals'=>function()use($from,$to){return WPVS_Goals::overview($from,$to);},
+            'goals'=>function()use($from,$to){return WPVS_Goals::overview_top($from,$to,12);},
             'pages'=>function()use($from,$to){return self::top_pages($from,$to);},
             'traffic'=>function()use($from,$to){return WPVS_Traffic::query($from,$to);},
             'recent'=>function()use($from,$to){return self::recent($from,$to);}

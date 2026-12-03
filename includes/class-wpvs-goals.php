@@ -87,6 +87,16 @@ final class WPVS_Goals {
             'SELECT goal_name,COUNT(*) hits,COUNT(DISTINCT COALESCE(session_key,session_hash)) sessions,COUNT(DISTINCT COALESCE(visitor_key,visitor_hash)) visitors,MAX(created_at) last_hit FROM '.self::table().' WHERE local_day BETWEEN %s AND %s GROUP BY goal_name ORDER BY hits DESC LIMIT 300',$from,$to
         ),ARRAY_A);
     }
+    /** Dashboard only: rank by cheap counts first, then compute exact distincts on the selected names. */
+    public static function overview_top($from,$to,$limit=12) {
+        global $wpdb;
+        $limit=max(1,min(300,(int)$limit));$table=self::table();
+        $ranked=$wpdb->get_results($wpdb->prepare("SELECT goal_name,COUNT(*) hits FROM {$table} WHERE local_day BETWEEN %s AND %s GROUP BY goal_name ORDER BY hits DESC,goal_name LIMIT {$limit}",$from,$to),ARRAY_A);
+        if ($wpdb->last_error || !$ranked) {return array();}
+        $names=array_column($ranked,'goal_name');
+        $slots=implode(',',array_fill(0,count($names),'%s'));
+        return (array)$wpdb->get_results($wpdb->prepare("SELECT goal_name,COUNT(*) hits,COUNT(DISTINCT COALESCE(session_key,session_hash)) sessions,COUNT(DISTINCT COALESCE(visitor_key,visitor_hash)) visitors,MAX(created_at) last_hit FROM {$table} WHERE local_day BETWEEN %s AND %s AND goal_name IN ({$slots}) GROUP BY goal_name ORDER BY hits DESC,goal_name",array_merge(array($from,$to),$names)),ARRAY_A);
+    }
     public static function by_source($from,$to) {
         global $wpdb;
         return (array)$wpdb->get_results($wpdb->prepare(
