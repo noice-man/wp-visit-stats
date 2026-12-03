@@ -82,19 +82,23 @@ final class WPVS_Storage_Reports {
     /** Deterministic representative for case-insensitive groups and stable ties. */
     private static function label($expr) {return "MIN(CAST({$expr} AS BINARY))";}
     public function summary($from,$to) {
+        if ($this->compact&&class_exists('WPVS_Storage_Archive')) {WPVS_Storage_Archive::require_hot($from,$to);}
         return self::query('SELECT '.$this->metrics('views').' FROM '.$this->from('events',array('v','s')).' WHERE '.self::date_where(),array($from,$to))[0];
     }
     public function daily($from,$to) {
+        if ($this->compact&&class_exists('WPVS_Storage_Archive')) {WPVS_Storage_Archive::require_hot($from,$to);}
         if ($this->ready($from,$to)) {
             return self::query('SELECT local_day day,views,visitors,sessions FROM '.self::table('day_summary').' WHERE local_day BETWEEN %s AND %s AND views>0 ORDER BY local_day',array($from,$to));
         }
         return self::query('SELECT e.local_day day,'.$this->metrics('views').' FROM '.$this->from('events',array('v','s')).' WHERE '.self::date_where().' GROUP BY e.local_day ORDER BY e.local_day',array($from,$to));
     }
     public function pages($from,$to) {
+        if ($this->compact&&class_exists('WPVS_Storage_Archive')) {WPVS_Storage_Archive::require_hot($from,$to);}
         $post=$this->column('events','post_id');
         return self::query("SELECT {$post} post_id,COUNT(*) views,COUNT(DISTINCT ".$this->identity('v').') visitors FROM '.$this->from('events',array('v','p')).' WHERE '.self::date_where()." AND {$post}>0 GROUP BY {$post} ORDER BY views DESC,post_id LIMIT 20",array($from,$to));
     }
     public function breakdown($field,$from,$to) {
+        if ($this->compact&&class_exists('WPVS_Storage_Archive')) {WPVS_Storage_Archive::require_hot($from,$to);}
         if (!in_array($field,array('device','browser','ref_domain','utm_source'),true)) {throw new InvalidArgumentException('Invalid breakdown');}
         $col=$this->column('events',$field);
         $join=in_array($field,array('device','browser'),true)?'a':'f';
@@ -105,11 +109,13 @@ final class WPVS_Storage_Reports {
         return self::query('SELECT '.self::label($col).' label,COUNT(*) views FROM '.$this->from('events',array($join)).' WHERE '.self::date_where()." GROUP BY {$col} ORDER BY views DESC,label LIMIT 8",array($from,$to));
     }
     public function recent($from,$to) {
+        if ($this->compact&&class_exists('WPVS_Storage_Archive')) {WPVS_Storage_Archive::require_hot($from,$to);}
         $cols=array('e.created_at');
         foreach(array('post_id','path','ref_domain','device','browser') as $c) {$cols[]=$this->column('events',$c).' '.$c;}
         return self::query('SELECT '.implode(',',$cols).' FROM '.$this->from('events',array('p','f','a')).' WHERE '.self::date_where().' ORDER BY e.id DESC LIMIT 20',array($from,$to));
     }
     public function goals($from,$to,$limit=12) {
+        if ($this->compact&&class_exists('WPVS_Storage_Archive')) {WPVS_Storage_Archive::require_hot($from,$to);}
         $limit=max(1,min(300,(int)$limit));
         $name=$this->column('goals','goal_name');
         if ($this->ready($from,$to)) {
@@ -125,6 +131,7 @@ final class WPVS_Storage_Reports {
         return self::query('SELECT '.self::label($name).' goal_name,'.$this->metrics('hits').',MAX(e.created_at) last_hit FROM '.$this->from('goals',array('g','v','s')).' WHERE '.self::date_where()." AND {$filter} GROUP BY {$name} ORDER BY hits DESC,goal_name",array_merge(array($from,$to),$names));
     }
     public function traffic($from,$to) {
+        if ($this->compact&&class_exists('WPVS_Storage_Archive')) {WPVS_Storage_Archive::require_hot($from,$to);}
         // First hit WITHIN selected period. Timestamp precedes ID; imported IDs may be out of order.
         $session=$this->identity('s');
         $first="SELECT CAST(RIGHT(MIN(CONCAT(e.created_at,LPAD(e.id,20,'0'))),20) AS UNSIGNED) first_id FROM ".$this->from('events',array('s')).' WHERE '.self::date_where()." GROUP BY {$session}";
@@ -153,6 +160,7 @@ final class WPVS_Storage_Reports {
         return array($where,$args);
     }
     public function virtual($rule,$from,$to,$kind='summary') {
+        if ($this->compact&&class_exists('WPVS_Storage_Archive')) {WPVS_Storage_Archive::require_hot($from,$to);}
         list($pred,$args)=$this->predicate($rule);
         $joins=array('v','s');$cols=$this->metrics('hits',true);$group='';
         if ($kind==='daily') {$cols='e.local_day day,'.$cols;$group=' GROUP BY e.local_day ORDER BY e.local_day';}
@@ -163,6 +171,7 @@ final class WPVS_Storage_Reports {
         return self::query("SELECT {$cols} FROM ".$this->from('goals',$joins).' WHERE '.self::date_where()." AND ({$pred})".$group,array_merge(array($from,$to),$args));
     }
     public function funnel($config,$goals,$from,$to) {
+        if ($this->compact&&class_exists('WPVS_Storage_Archive')) {WPVS_Storage_Archive::require_hot($from,$to);}
         $fields=array();$args=array();$steps=array();
         foreach($config['steps'] as $i=>$id) {
             if (!isset($goals[$id])) {return array('config'=>$config,'error'=>'Одна из виртуальных целей удалена. Измените воронку.','steps'=>array());}

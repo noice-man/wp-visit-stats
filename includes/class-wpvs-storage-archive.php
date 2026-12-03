@@ -7,6 +7,8 @@ if (!defined('ABSPATH')) {exit;}
 final class WPVS_Storage_Archive {
     const FORMAT='wpvs-cold-day-v1';
     const POLICY='wpvs_v2_retention_policy';
+    const CATALOG='wpvs_v2_cold_catalog';
+    private static $restoring=null;
     private const MAX_LINE=65536;
     public static function policy() {
         $p=get_option(self::POLICY,array());
@@ -47,7 +49,7 @@ final class WPVS_Storage_Archive {
     }
     private static function view($kind) {
         if (!in_array($kind,array('events','goals'),true)) {throw new InvalidArgumentException('Invalid kind');}
-        return WPVS_Storage_Adapter::read_table($kind);
+        return WPVS_Storage_Adapter::raw_read_table($kind);
     }
     private static function columns($kind) {
         $cols='id,event_uid,created_at,local_day,visitor_hash,session_hash,visitor_key,session_key,post_id,path';
@@ -101,7 +103,7 @@ final class WPVS_Storage_Archive {
     /** Format: header, ordered row records, footer containing a digest of exact header+rows.
      * A truncated or altered stream fails verification. Private gzip, no overwrite. */
     public static function create($day,$dir,$writers_stopped=false) {
-        self::stopped($writers_stopped);$day=self::day($day);$dir=self::directory($dir);
+        self::stopped($writers_stopped);$day=self::day($day);self::require_hot($day,$day);$dir=self::directory($dir);
         if (!function_exists('gzopen')) {throw new RuntimeException('PHP zlib required');}
         $tag=bin2hex(random_bytes(12));$tmp=$dir.'/.wpvs-'.$tag.'.tmp';$path=$dir.'/wpvs-'.$day.'-'.$tag.'.ndjson.gz';
         $fp=fopen($tmp,'xb');if (!$fp) {throw new RuntimeException('Cannot reserve archive file');}
@@ -197,6 +199,7 @@ final class WPVS_Storage_Archive {
      * conflicting existing UID. Repeat after interruption; no automatic deletion. */
     public static function restore($path,$writers_stopped=false) {
         self::stopped($writers_stopped);$verified=self::verify($path);
+        if (self::$restoring!==$verified['local_day']) {self::require_hot($verified['local_day'],$verified['local_day']);}
         $h=self::input($path);$inserted=0;$duplicates=0;
         try {
             self::line($h);
@@ -263,6 +266,124 @@ final class WPVS_Storage_Archive {
             return array('dictionary'=>$name,'cursor'=>$ids?end($ids):(string)$cursor,'scanned'=>count($ids),'orphans'=>count($orphans),'removed'=>$removed,'done'=>count($ids)<$limit,'dry_run'=>!$delete);
         } catch(Throwable $e) {$wpdb->query('ROLLBACK');throw $e;}
     }
+    private static function catalog_table() {global $wpdb;return $wpdb->prefix.'wpvs_v2_cold_days';}
+    private static function installed() {return get_option(self::CATALOG,false)==='1';}
+    private static function query($sql,$args=array()) {
+        global $wpdb;$n=$wpdb->query($args?$wpdb->prepare($sql,$args):$sql);
+        if ($n===false) {throw new RuntimeException('Cold catalog operation failed: '.$wpdb->last_error);}return $n;
+    }
+    private static function standalone() {
+        self::assert_lab();
+        if (get_option(WPVS_Storage_Online::OPTION,false)!==false || (class_exists('WPVS_Storage_Cutover')&&WPVS_Storage_Cutover::phase()!=='legacy')) {throw new RuntimeException('Cold removal requires standalone compact lab; rollback history is still protected.');}
+    }
+    public static function install_catalog($stopped=false) {
+        self::stopped($stopped);self::standalone();
+        if (self::installed()) {return;}
+        global $wpdb;$t=self::catalog_table();
+        if (self::rows('SHOW TABLES LIKE %s',array($wpdb->esc_like($t)))) {throw new RuntimeException('Unknown existing catalog; inspect before proceeding.');}
+        self::query("CREATE TABLE {$t} (local_day DATE NOT NULL,sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,summary_json TEXT NOT NULL,archived_at DATETIME NOT NULL,PRIMARY KEY(local_day)) ENGINE=InnoDB");
+        update_option(self::CATALOG,'1',false);
+        if (!self::installed()) {throw new RuntimeException('Catalog initialization failed');}
+    }
+    /** Exact archived-day snapshots only; not multi-day unique totals. */
+    public static function archived_days($from=null,$to=null) {
+        if (!self::installed()) {return array();}
+        $t=self::catalog_table();
+        $sql="SELECT local_day,sha256,summary_json,archived_at FROM {$t}";$args=array();
+        if ($from!==null&&$to!==null) {$sql.=' WHERE local_day BETWEEN %s AND %s';$args=array(self::day($from),self::day($to));}
+        $rows=self::rows($sql.' ORDER BY local_day',$args);
+        foreach($rows as &$r) {$r['summary']=json_decode($r['summary_json'],true,16,JSON_THROW_ON_ERROR);unset($r['summary_json']);}unset($r);
+        return $rows;
+    }
+    public static function require_hot($from=null,$to=null) {
+        if (!self::installed()) {return;}
+        $t=self::catalog_table();$sql="SELECT local_day FROM {$t}";$args=array();
+        if ($from!==null&&$to!==null) {$sql.=' WHERE local_day BETWEEN %s AND %s';$args=array($from,$to);}
+        if (self::rows($sql.' LIMIT 1',$args)) {throw new RuntimeException('Период содержит архивные даты. Для полного отчёта восстановите исходные события.');}
+    }
+    public static function assert_day_writable($day) {
+        if (self::$restoring===$day) {return;}
+        self::require_hot($day,$day);
+    }
+    private static function clear_cache() {
+        if (function_exists('delete_transient')) {delete_transient('wpvs_dashboard_cache_v112');}
+    }
+    private static function cutoff() {
+        return (new DateTimeImmutable('now',wp_timezone()))->modify('-'.self::policy()['days'].' days')->format('Y-m-d');
+    }
+    private static function assert_restoreable($day) {
+        foreach(array('events','goals') as $k) {
+            foreach(self::stream($k,$day) as $row) {
+                if (!is_string($row['event_uid'])||!preg_match('/^[a-f0-9]{64}$/D',$row['event_uid'])) {throw new RuntimeException('Cannot purge a row without a restorable UID');}
+                $payload=$row;unset($payload['id']);
+                WPVS_Storage_Writer::validate_record($k,$payload);
+            }
+        }
+    }
+    /** One quiesced day, explicit separate backup confirmation. No file removal.
+     * Catalog insertion and both fact deletes are one DB transaction.
+     * Filesystem durability and independent backup are the operator's responsibility. */
+    public static function purge($path,$backup,$stopped=false) {
+        self::stopped($stopped);self::standalone();
+        if (self::policy()['mode']!=='archive') {throw new RuntimeException('Archive retention mode required');}
+        $path=realpath($path);$backup=realpath($backup);
+        if (!$path||!$backup||$path===$backup||!is_file($path)||!is_file($backup)) {throw new RuntimeException('Two independently retained archive files required');}
+        $a=stat($path);$b=stat($backup);
+        if (!$a||!$b||($a['dev']===$b['dev']&&$a['ino']===$b['ino'])) {throw new RuntimeException('Backup must not be a hard link');}
+        self::directory(dirname($path));self::directory(dirname($backup));
+        $v=self::verify($path,true,true);$copy=self::verify($backup);
+        if ($v['sha256']!==$copy['sha256']) {throw new RuntimeException('Independent archive copy differs');}
+        $day=$v['local_day'];if ($day>=self::cutoff()) {throw new RuntimeException('Day is not outside raw retention window');}
+        self::install_catalog(true);self::require_hot($day,$day);
+        global $wpdb;$p=$wpdb->prefix.'wpvs_v2_';$catalog=self::catalog_table();
+        if (self::rows("SELECT 1 FROM {$p}identity_links LIMIT 1")) {throw new RuntimeException('Drain deferred identity links first');}
+        self::assert_restoreable($day);
+        self::query('START TRANSACTION');
+        try {
+            // External quiescence is mandatory; compare again immediately before delete.
+            $current=self::verify($path,true,true);
+            if ($current['sha256']!==$v['sha256']) {throw new RuntimeException('Source or archive changed');}
+            self::query("INSERT INTO {$catalog} (local_day,sha256,summary_json,archived_at) VALUES (%s,%s,%s,%s)",array($day,$v['sha256'],trim(self::json($v['summary'])),gmdate('Y-m-d H:i:s')));
+            foreach(array('events','goals') as $k) {
+                $n=self::query("DELETE FROM {$p}{$k} WHERE local_day=%s",array($day));
+                if ($n!==$v['counts'][$k]) {throw new RuntimeException('Delete count differs from verified archive');}
+            }
+            if (get_option(WPVS_Storage_Rollups::OPTION,false)===WPVS_Storage_Rollups::VERSION) {
+                foreach(array_keys(WPVS_Storage_Rollups::schema()) as $n) {self::query("DELETE FROM {$p}{$n} WHERE local_day=%s",array($day));}
+            }
+            self::query("DELETE FROM {$p}dirty_days WHERE local_day=%s",array($day));
+            self::query('COMMIT');
+        } catch(Throwable $e) {self::query('ROLLBACK');throw $e;}
+        self::clear_cache();
+        return array('local_day'=>$day,'removed'=>$v['counts'],'sha256'=>$v['sha256'],'archive_retained'=>true);
+    }
+    /** Restore registered day; leave catalog in place until every row and summary
+     * is confirmed. Interruption leaves the date blocked and can be retried. */
+    public static function rehydrate($path,$stopped=false) {
+        self::stopped($stopped);self::standalone();
+        $v=self::verify($path);$day=$v['local_day'];$rows=self::archived_days($day,$day);
+        if (count($rows)!==1||!hash_equals($rows[0]['sha256'],$v['sha256'])) {throw new RuntimeException('Archive does not match registered cold date');}
+        self::$restoring=$day;
+        try {
+            $r=self::restore($path,true);
+            if (self::summary($day)!==$v['summary']) {throw new RuntimeException('Restored day metrics differ; cold marker retained');}
+            global $wpdb;$t=self::catalog_table();
+            if (self::query("DELETE FROM {$t} WHERE local_day=%s AND sha256=%s",array($day,$v['sha256']))!==1) {throw new RuntimeException('Cold marker removal failed');}
+            self::clear_cache();return $r;
+        } finally {self::$restoring=null;}
+    }
+    /** Bounded scheduling unit: choose oldest eligible date and create a verified
+     * archive. No purge or unattended live execution. */
+    public static function next($dir,$stopped=false) {
+        self::stopped($stopped);self::standalone();
+        if (self::policy()['mode']!=='archive') {throw new RuntimeException('Archive retention mode required');}
+        global $wpdb;$p=$wpdb->prefix.'wpvs_v2_';$cut=self::cutoff();
+        $rows=self::rows("SELECT MIN(local_day) day FROM (SELECT MIN(local_day) local_day FROM {$p}events WHERE local_day<%s UNION ALL SELECT MIN(local_day) local_day FROM {$p}goals WHERE local_day<%s) d",array($cut,$cut));
+        $day=$rows[0]['day']??null;
+        if ($day===null) {return array('done'=>true);}
+        self::require_hot($day,$day);
+        return self::create($day,$dir,true);
+    }
     public static function register_cli() {
         if (!defined('WP_CLI')||!WP_CLI) {return;}
         WP_CLI::add_command('wpvs archive-lab',function($args,$assoc){
@@ -275,8 +396,12 @@ final class WPVS_Storage_Archive {
                     case 'create':$r=self::create($assoc['day']??'',$assoc['dir']??'',$stop);break;
                     case 'verify':$r=self::verify($assoc['file']??'',!empty($assoc['against-source']),$stop);break;
                     case 'restore':$r=self::restore($assoc['file']??'',$stop);break;
+                    case 'next':$r=self::next($assoc['dir']??'',$stop);break;
+                    case 'catalog':$r=self::archived_days();break;
+                    case 'purge':$r=self::purge($assoc['file']??'',$assoc['backup']??'',$stop);break;
+                    case 'rehydrate':$r=self::rehydrate($assoc['file']??'',$stop);break;
                     case 'gc':$r=self::gc($assoc['dictionary']??'',(string)($assoc['cursor']??'0'),(int)($assoc['limit']??100),!empty($assoc['delete']),$stop);break;
-                    default:throw new RuntimeException('Use policy, set-policy, create, verify, restore, gc.');
+                    default:throw new RuntimeException('Use policy, set-policy, create, verify, restore, next, catalog, purge, rehydrate, gc.');
                 }
                 WP_CLI::log(wp_json_encode($r,JSON_PRETTY_PRINT));
             } catch(Throwable $e) {WP_CLI::error($e->getMessage());}

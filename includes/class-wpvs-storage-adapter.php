@@ -23,9 +23,15 @@ final class WPVS_Storage_Adapter {
     }
     private static function legacy($k) {return self::kind($k)==='events'?WPVS_Core::table():WPVS_Goals::table();}
     private static function view($k) {global $wpdb;return $wpdb->prefix.'wpvs_v2_read_'.self::kind($k);}
-    public static function read_table($k) {
+    public static function require_hot($from=null,$to=null) {
+        if (self::compact()&&class_exists('WPVS_Storage_Archive')) {WPVS_Storage_Archive::require_hot($from,$to);}
+    }
+    public static function raw_read_table($k) {
         if (!self::compact()) {return self::legacy($k);}
         self::assert_ready();return self::view($k);
+    }
+    public static function read_table($k,$from=null,$to=null) {
+        self::require_hot($from,$to);return self::raw_read_table($k);
     }
     public static function insert_live($k,$row,$formats) {
         global $wpdb;
@@ -39,7 +45,7 @@ final class WPVS_Storage_Adapter {
         catch(Throwable $e) {error_log('WPVS compact lab: import write failed');return false;}
     }
     public static function export_batch($k,$cursor,$limit) {
-        self::assert_ready();return WPVS_Storage_Writer::export_batch(self::kind($k),(string)$cursor,$limit);
+        self::assert_ready();self::require_hot();return WPVS_Storage_Writer::export_batch(self::kind($k),(string)$cursor,$limit);
     }
     public static function cleanup($k,$before,$limit) {
         global $wpdb;
@@ -69,6 +75,7 @@ final class WPVS_Storage_Adapter {
         if (!self::compact()) {return array(self::legacy('events'),self::legacy('goals'));}
         self::assert_ready();global $wpdb;
         $names=array_merge(array_keys(WPVS_Storage_V2::schema()),array('dirty_days','identity_links'));
+        if (class_exists('WPVS_Storage_Archive')&&get_option(WPVS_Storage_Archive::CATALOG,false)==='1') {$names[]='cold_days';}
         if (get_option(WPVS_Storage_Rollups::OPTION,false)===WPVS_Storage_Rollups::VERSION) {$names=array_merge($names,array_keys(WPVS_Storage_Rollups::schema()));}
         return array_map(function($n)use($wpdb){return $wpdb->prefix.'wpvs_v2_'.$n;},$names);
     }

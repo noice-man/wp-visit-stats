@@ -178,6 +178,7 @@ final class WPVS_Transfer {
         check_admin_referer('wpvs_export_data');
         if (!self::maybe_install()) { wp_die('Не удалось подготовить таблицы WP Visit Stats для экспорта.', 500); }
 
+        try {WPVS_Storage_Adapter::require_hot();}catch(RuntimeException $e){wp_die('Для полного NDJSON-экспорта восстановите архивные даты.','',array('response'=>409));}
         $instance = self::instance_id();
         $timezone = function_exists('wp_timezone_string') ? wp_timezone_string() : 'UTC';
         $filename = 'wp-visit-stats-' . gmdate('Ymd-His') . '.ndjson';

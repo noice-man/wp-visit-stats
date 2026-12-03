@@ -125,8 +125,8 @@ final class WPVS_Storage_Writer {
      * A unique event UID makes retries and repeated imports idempotent.
      * Return 1 inserted, 0 duplicate. Original row remains unchanged on duplicate.
      */
-    public static function insert($kind,$r,$live=false) {
-        self::active();$table=self::kind($kind);
+    public static function validate_record($kind,$r) {
+        self::kind($kind);
         if (!is_array($r)) {throw new InvalidArgumentException('Invalid record');}
         $uid=self::hex(self::required($r,'event_uid'));
         $vh=self::hex(self::required($r,'visitor_hash'));$sh=self::hex(self::required($r,'session_hash'));
@@ -143,6 +143,12 @@ final class WPVS_Storage_Writer {
             $extra['source']=self::str(self::required($r,'source'),12);
             if (!in_array($extra['source'],array('manual','metrika'),true)) {throw new InvalidArgumentException('Invalid goal source');}
         }
+        return compact('uid','vh','sh','vk','sk','day','created','page','extra');
+    }
+    public static function insert($kind,$r,$live=false) {
+        self::active();$table=self::kind($kind);
+        extract(self::validate_record($kind,$r),EXTR_SKIP);
+        if (class_exists('WPVS_Storage_Archive')) {WPVS_Storage_Archive::assert_day_writable($day);}
         return self::transaction(function()use($kind,$table,$uid,$vh,$sh,$vk,$sk,$day,$created,$page,$extra,$live){
             $uidhex=bin2hex($uid);
             if (self::rows("SELECT id FROM {$table} WHERE event_uid=UNHEX(%s)",array($uidhex))) {return 0;}

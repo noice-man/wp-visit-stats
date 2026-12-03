@@ -86,14 +86,14 @@ final class WPVS_Goals {
     public static function overview($from,$to) {
         global $wpdb;
         return (array)$wpdb->get_results($wpdb->prepare(
-            'SELECT goal_name,COUNT(*) hits,COUNT(DISTINCT COALESCE(session_key,session_hash)) sessions,COUNT(DISTINCT COALESCE(visitor_key,visitor_hash)) visitors,MAX(created_at) last_hit FROM '.WPVS_Storage_Adapter::read_table('goals').' WHERE local_day BETWEEN %s AND %s GROUP BY goal_name ORDER BY hits DESC LIMIT 300',$from,$to
+            'SELECT goal_name,COUNT(*) hits,COUNT(DISTINCT COALESCE(session_key,session_hash)) sessions,COUNT(DISTINCT COALESCE(visitor_key,visitor_hash)) visitors,MAX(created_at) last_hit FROM '.WPVS_Storage_Adapter::read_table('goals',$from,$to).' WHERE local_day BETWEEN %s AND %s GROUP BY goal_name ORDER BY hits DESC LIMIT 300',$from,$to
         ),ARRAY_A);
     }
     /** Dashboard only: rank by cheap counts first, then compute exact distincts on the selected names. */
     public static function overview_top($from,$to,$limit=12) {
         if (WPVS_Storage_Adapter::compact()) {return WPVS_Storage_Adapter::reader()->goals($from,$to,$limit);}
         global $wpdb;
-        $limit=max(1,min(300,(int)$limit));$table=WPVS_Storage_Adapter::read_table('goals');
+        $limit=max(1,min(300,(int)$limit));$table=WPVS_Storage_Adapter::read_table('goals',$from,$to);
         $ranked=$wpdb->get_results($wpdb->prepare("SELECT goal_name,COUNT(*) hits FROM {$table} WHERE local_day BETWEEN %s AND %s GROUP BY goal_name ORDER BY hits DESC,goal_name LIMIT {$limit}",$from,$to),ARRAY_A);
         if ($wpdb->last_error || !$ranked) {return array();}
         $names=array_column($ranked,'goal_name');
@@ -103,14 +103,14 @@ final class WPVS_Goals {
     public static function by_source($from,$to) {
         global $wpdb;
         return (array)$wpdb->get_results($wpdb->prepare(
-            'SELECT source,counter_id,COUNT(*) hits FROM '.WPVS_Storage_Adapter::read_table('goals').' WHERE local_day BETWEEN %s AND %s GROUP BY source,counter_id ORDER BY hits DESC LIMIT 30',$from,$to
+            'SELECT source,counter_id,COUNT(*) hits FROM '.WPVS_Storage_Adapter::read_table('goals',$from,$to).' WHERE local_day BETWEEN %s AND %s GROUP BY source,counter_id ORDER BY hits DESC LIMIT 30',$from,$to
         ),ARRAY_A);
     }
     public static function by_day($from,$to,$goal='') {
         global $wpdb;
         if ($goal && self::valid_goal($goal)) {
-            return (array)$wpdb->get_results($wpdb->prepare('SELECT local_day day,COUNT(*) hits,COUNT(DISTINCT COALESCE(session_key,session_hash)) sessions FROM '.WPVS_Storage_Adapter::read_table('goals').' WHERE local_day BETWEEN %s AND %s AND goal_name=%s GROUP BY local_day ORDER BY local_day',$from,$to,$goal),ARRAY_A);
+            return (array)$wpdb->get_results($wpdb->prepare('SELECT local_day day,COUNT(*) hits,COUNT(DISTINCT COALESCE(session_key,session_hash)) sessions FROM '.WPVS_Storage_Adapter::read_table('goals',$from,$to).' WHERE local_day BETWEEN %s AND %s AND goal_name=%s GROUP BY local_day ORDER BY local_day',$from,$to,$goal),ARRAY_A);
         }
-        return (array)$wpdb->get_results($wpdb->prepare('SELECT local_day day,COUNT(*) hits,COUNT(DISTINCT COALESCE(session_key,session_hash)) sessions FROM '.WPVS_Storage_Adapter::read_table('goals').' WHERE local_day BETWEEN %s AND %s GROUP BY local_day ORDER BY local_day',$from,$to),ARRAY_A);
+        return (array)$wpdb->get_results($wpdb->prepare('SELECT local_day day,COUNT(*) hits,COUNT(DISTINCT COALESCE(session_key,session_hash)) sessions FROM '.WPVS_Storage_Adapter::read_table('goals',$from,$to).' WHERE local_day BETWEEN %s AND %s GROUP BY local_day ORDER BY local_day',$from,$to),ARRAY_A);
     }
 }
