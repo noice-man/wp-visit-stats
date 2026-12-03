@@ -199,7 +199,11 @@ final class WPVS_Storage_V2 {
                     case 'copy':$result=self::copy($args[1]??'',(int)($assoc['limit']??2000));break;
                     case 'verify':$result=self::verify($args[1]??'',(int)($assoc['cursor']??0),(int)($assoc['limit']??10000));break;
                     case 'status':$result=self::status();break;
-                    default:throw new RuntimeException('Use init, copy events|goals, verify events|goals, or status.');
+                    case 'benchmark':
+                        $from=$assoc['from']??'';$to=$assoc['to']??'';
+                        if (!WPVS_Admin::valid_date($from)||!WPVS_Admin::valid_date($to)||$from>$to) {throw new RuntimeException('Pass --from=YYYY-MM-DD and --to=YYYY-MM-DD.');}
+                        $result=WPVS_Storage_Reports::benchmark($from,$to,WPVS_Virtual_Goals::all(),WPVS_Funnels::all());break;
+                    default:throw new RuntimeException('Use init, copy events|goals, verify events|goals, benchmark, or status.');
                 }
                 WP_CLI::log(wp_json_encode($result,JSON_PRETTY_PRINT));
             } catch(Throwable $e) {WP_CLI::error($e->getMessage());}
