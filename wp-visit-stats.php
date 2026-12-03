@@ -22,6 +22,8 @@ require_once WPVS_DIR . 'includes/class-wpvs-traffic.php';
 require_once WPVS_DIR . 'includes/class-wpvs-goals.php';
 require_once WPVS_DIR . 'includes/class-wpvs-virtual-goals.php';
 require_once WPVS_DIR . 'includes/class-wpvs-funnels.php';
+require_once WPVS_DIR . 'includes/class-wpvs-storage-v2.php';
+WPVS_Storage_V2::register_cli();
 require_once WPVS_DIR . 'includes/class-wpvs-transfer.php';
 require_once WPVS_DIR . 'includes/class-wpvs-admin.php';
 register_activation_hook(__FILE__, array('WPVS_Core','activate'));
