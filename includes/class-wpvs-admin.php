@@ -283,12 +283,14 @@ final class WPVS_Admin {
         foreach(array('device','browser','ref_domain','utm_source') as $field) {
             $tasks[$field]=function()use($from,$to,$field){return self::breakdown($field,$from,$to);};
         }
+        WPVS_Storage_Adapter::snapshot(function()use(&$data,$tasks,$wpdb){
         foreach($tasks as $name=>$task) {
             $start=microtime(true);
             $data[$name]=$task();
             $data['timings'][$name]=round((microtime(true)-$start)*1000,1);
             if ($wpdb->last_error) {throw new RuntimeException('WPVS report query failed: '.$name);}
         }
+        });
         // Metadata only; do not COUNT(*) just to estimate physical storage.
         $data['storage']=array();
         foreach(WPVS_Storage_Adapter::storage_tables() as $table) {

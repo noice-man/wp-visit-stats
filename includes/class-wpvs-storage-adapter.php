@@ -36,7 +36,23 @@ final class WPVS_Storage_Adapter {
         try {self::assert_ready();return WPVS_Storage_Writer::cleanup($k,$before,$limit);}
         catch(Throwable $e) {error_log('WPVS compact lab: cleanup failed');return false;}
     }
-    public static function reader($rollups=false) {self::assert_ready();return new WPVS_Storage_Reports(true,$rollups);}
+    private static $read_snapshot=false;
+    public static function reader() {self::assert_ready();return new WPVS_Storage_Reports(true,self::$read_snapshot);}
+    /** All dashboard report reads share a consistent InnoDB snapshot; marker checks
+     * and prepared facts cannot observe different commits. Do not write WP options here. */
+    public static function snapshot($fn) {
+        if (!self::compact()) {return $fn();}
+        self::assert_ready();global $wpdb;
+        if (self::$read_snapshot) {throw new RuntimeException('Nested report snapshot');}
+        if ($wpdb->query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')===false||$wpdb->query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY')===false) {throw new RuntimeException('Cannot start report snapshot');}
+        self::$read_snapshot=true;
+        try {
+            $value=$fn();
+            if ($wpdb->query('COMMIT')===false) {throw new RuntimeException('Cannot finish report snapshot');}
+            return $value;
+        } catch(Throwable $e) {$wpdb->query('ROLLBACK');throw $e;}
+        finally {self::$read_snapshot=false;}
+    }
     public static function storage_tables() {
         if (!self::compact()) {return array(self::legacy('events'),self::legacy('goals'));}
         self::assert_ready();global $wpdb;
