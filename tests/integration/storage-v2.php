@@ -89,6 +89,7 @@ echo "OK: analytical archive and dashboard goal ranking against real database\n"
 
 // Restore deliberate corruption before comparing analytical results.
 sql("UPDATE wp_wpvs_v2_goals SET counter_id=123 WHERE id=1");
+require dirname(__DIR__,2).'/includes/class-wpvs-storage-rollups.php';
 require dirname(__DIR__,2).'/includes/class-wpvs-storage-reports.php';
 $report=WPVS_Storage_Reports::benchmark($from,$to,WPVS_Virtual_Goals::all(),WPVS_Funnels::all());
 check($report['all_match'],'baseline reports match: '.json_encode($report));
@@ -152,3 +153,27 @@ check($traffic['total']===3&&$traffic['channels']['search']['sources']['Янде
 $traffic=$new->traffic('2026-12-02','2026-12-02');
 check($traffic['channels']['search']['sources']['Bing']===1,'range-local attribution');
 echo "OK: mixed history, aliases, case, literal filters, timestamp ties, range-local attribution, empty period parity\n";
+
+$allFrom='2026-12-01';$allTo='2026-12-03';
+check(!WPVS_Storage_Rollups::ready($allFrom,$allTo),'not initialized');
+$partial=WPVS_Storage_Rollups::build_range($allFrom,$allTo,1);
+check(!$partial['done']&&$partial['next_from']==='2026-12-02','bounded build');
+check(WPVS_Storage_Rollups::ready($allFrom,$allFrom)&&!WPVS_Storage_Rollups::ready($allFrom,$allTo),'partial date coverage');
+$partialReader=new WPVS_Storage_Reports(true,true);
+check(WPVS_Storage_Reports::canonical($partialReader->daily($allFrom,$allTo))===WPVS_Storage_Reports::canonical($new->daily($allFrom,$allTo)),'partial coverage falls back');
+$rest=WPVS_Storage_Rollups::build_range($partial['next_from'],$allTo,7);
+check($rest['done']&&$rest['next_from']===null,'completed range');
+check(WPVS_Storage_Rollups::ready($allFrom,$allTo),'complete coverage includes empty day');
+WPVS_Storage_Rollups::build_day('2026-12-02');
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_day_summary")===3,'idempotent day rebuild');
+check((int)$wpdb->get_var("SELECT SUM(hits) FROM wp_wpvs_v2_day_goals")===7,'all goal hits');
+check((int)$wpdb->get_var("SELECT SUM(hits) FROM wp_wpvs_v2_day_sources")===7,'all source hits');
+check((int)$wpdb->get_var("SELECT SUM(hits) FROM wp_wpvs_v2_day_agents")===7,'all agent hits');
+check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_day_sessions")===4,'first-hit rows per effective session and day');
+foreach(array(array($allFrom,$allTo),array('2026-12-02','2026-12-02'),array('2026-12-03','2026-12-03')) as $range){
+    $report=WPVS_Storage_Reports::benchmark($range[0],$range[1],$rules,$funnels);
+    check($report['rollups_covered']&&$report['all_match'],'rollup parity '.json_encode($report,JSON_UNESCAPED_UNICODE));
+    check(isset($report['reports']['traffic']['rollup_ms']),'rollup timings');
+}
+check(count(WPVS_Storage_V2::status()['rollup_sizes'])===5,'rollup storage measured');
+echo "OK: atomic daily rebuild, partial fallback, empty day coverage, rollup equivalence and size diagnostics\n";

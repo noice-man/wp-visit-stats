@@ -186,7 +186,14 @@ final class WPVS_Storage_V2 {
             $rows=self::rows($wpdb->prepare('SHOW TABLE STATUS LIKE %s',$wpdb->esc_like(self::table($name))));
             if ($rows) {$sizes[$name]=array('data_bytes'=>(int)$rows[0]['Data_length'],'index_bytes'=>(int)$rows[0]['Index_length']);}
         }
-        return array('state'=>$state,'sizes'=>$sizes);
+        $rollup_sizes=array();
+        if (class_exists('WPVS_Storage_Rollups') && get_option(WPVS_Storage_Rollups::OPTION,false)===WPVS_Storage_Rollups::VERSION) {
+            foreach(WPVS_Storage_Rollups::schema() as $name=>$ddl) {
+                $rows=self::rows($wpdb->prepare('SHOW TABLE STATUS LIKE %s',$wpdb->esc_like(WPVS_Storage_Rollups::table($name))));
+                if ($rows) {$rollup_sizes[$name]=array('data_bytes'=>(int)$rows[0]['Data_length'],'index_bytes'=>(int)$rows[0]['Index_length']);}
+            }
+        }
+        return array('state'=>$state,'sizes'=>$sizes,'rollup_sizes'=>$rollup_sizes);
     }
     public static function register_cli() {
         if (!defined('WP_CLI')||!WP_CLI) {return;}
