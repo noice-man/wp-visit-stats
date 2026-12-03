@@ -86,3 +86,69 @@ try{
     $z->close();
 }finally{foreach(glob($dir.'/*') as $file){unlink($file);}rmdir($dir);}
 echo "OK: analytical archive and dashboard goal ranking against real database\n";
+
+// Restore deliberate corruption before comparing analytical results.
+sql("UPDATE wp_wpvs_v2_goals SET counter_id=123 WHERE id=1");
+require dirname(__DIR__,2).'/includes/class-wpvs-storage-reports.php';
+$report=WPVS_Storage_Reports::benchmark($from,$to,WPVS_Virtual_Goals::all(),WPVS_Funnels::all());
+check($report['all_match'],'baseline reports match: '.json_encode($report));
+$new=new WPVS_Storage_Reports(true);
+check(WPVS_Storage_Reports::canonical($new->goals($from,$to))===WPVS_Storage_Reports::canonical(WPVS_Goals::overview_top($from,$to)),'existing dashboard goals');
+check(WPVS_Storage_Reports::canonical($new->traffic($from,$to))===WPVS_Storage_Reports::canonical(WPVS_Traffic::query($from,$to)),'existing traffic report');
+check(WPVS_Storage_Reports::canonical($new->virtual($rule,$from,$to))===WPVS_Storage_Reports::canonical(WPVS_Virtual_Goals::report($rule,$from,$to)),'existing virtual report');
+echo "OK: baseline compact report parity\n";
+
+// New independent fixture: aliases, empty vs NULL portable keys, overlapping date ranges,
+// case-sensitive virtual predicates, case-insensitive raw grouping, out-of-order imports.
+foreach(array_keys(WPVS_Storage_V2::schema()) as $suffix){sql('DROP TABLE wp_wpvs_v2_'.$suffix);}
+unset($GLOBALS['options'][WPVS_Storage_V2::STATE]);
+sql('DELETE FROM wp_wpvs_events');sql('DELETE FROM wp_wpvs_goals');
+$h1=str_repeat('a',64);$h2=str_repeat('b',64);$h3=str_repeat('c',64);
+$p1=str_repeat('d',64);$p2=str_repeat('e',64);
+$fixture=array(
+    array(1,'2026-12-01 10:00:00',$h1,$p1,$h1,$p2,'/tool/','google.com','tool_start',123,'metrika'),
+    array(2,'2026-12-01 09:00:00',$h2,$p1,$h2,$p2,'/tool/','yandex.ru','tool_success',123,'metrika'),
+    array(3,'2026-12-01 09:00:00',$h2,$p1,$h2,$p2,'/other/','bing.com','TOOL_START',123,'metrika'),
+    array(4,'2026-12-02 08:00:00',$h1,$p1,$h1,$p2,'/tool/','bing.com','other_start',123,'metrika'),
+    array(5,'2026-12-02 09:00:00',$h3,'',$h3,'','/tool/','example.test','tool_start',999,'manual'),
+    array(6,'2026-12-02 10:00:00',$h3,null,$h3,null,'/tool/','example.test','toolXstart',123,'metrika'),
+    array(7,'2026-12-02 11:00:00',$h1,$p1,$h1,$p2,'/tool/','google.com','tool_download',123,'metrika')
+);
+function val($v){return $v===null?'NULL':"'".str_replace("'","''",(string)$v)."'";}
+foreach($fixture as $row){
+    list($id,$at,$vh,$vk,$sh,$sk,$path,$ref,$name,$counter,$source)=$row;
+    $fields=array($id,hash('sha256','mixed'.$id),$at,substr($at,0,10),$vh,$vk,$sh,$sk,5,$path);
+    $common=implode(',',array_map('val',$fields));
+    sql("INSERT INTO wp_wpvs_events VALUES ({$common},".implode(',',array_map('val',array($ref,'','','','desktop','Яндекс Браузер'))).")");
+    sql("INSERT INTO wp_wpvs_goals VALUES ({$common},".implode(',',array_map('val',array($name,$counter,$source))).")");
+}
+WPVS_Storage_V2::init();
+foreach(array('events','goals') as $kind){
+    do{$part=WPVS_Storage_V2::copy($kind,100);}while(!$part['done']);
+    $cursor=0;do{$v=WPVS_Storage_V2::verify($kind,$cursor,100);$cursor=$v['cursor'];}while(!$v['done']);
+}
+$literal=array_replace($rule,array('name'=>'Literal suffix','conditions'=>array(array('op'=>'suffix','value'=>'_start'))));
+$filtered=array_replace($literal,array('source'=>'metrika','counter_id'=>'123','path'=>'/tool/'));
+$either=array_replace($rule,array('logic'=>'any','conditions'=>array(array('op'=>'contains','value'=>'start'),array('op'=>'equals','value'=>'TOOL_START'))));
+$excluded=array_replace($rule,array('conditions'=>array(array('op'=>'contains','value'=>'start'),array('op'=>'not_contains','value'=>'other'))));
+$prefix=array_replace($rule,array('conditions'=>array(array('op'=>'prefix','value'=>'tool_'))));
+$rules=array('start'=>$rule,'literal'=>$literal,'filter'=>$filtered,'either'=>$either,'excluded'=>$excluded,'prefix'=>$prefix);
+$funnels=array('hits'=>array('name'=>'Hits','steps'=>array('start','filter'),'metric'=>'hits'),'sessions'=>array('name'=>'Sessions','steps'=>array('start','filter'),'metric'=>'sessions'));
+foreach(array(array('2026-12-01','2026-12-02'),array('2026-12-02','2026-12-02'),array('2026-12-03','2026-12-03')) as $range){
+    $report=WPVS_Storage_Reports::benchmark($range[0],$range[1],$rules,$funnels);
+    check($report['all_match'],'mixed parity '.json_encode($report,JSON_UNESCAPED_UNICODE));
+}
+$new=new WPVS_Storage_Reports(true);
+$summary=$new->summary('2026-12-01','2026-12-02');
+check((int)$summary['views']===7&&(int)$summary['visitors']===3&&(int)$summary['sessions']===3,'raw alias and empty-key semantics');
+$summary=$new->virtual($rule,'2026-12-01','2026-12-02')[0];
+check((int)$summary['hits']===4&&(int)$summary['sessions']===2,'virtual case and empty fallback');
+$summary=$new->virtual($literal,'2026-12-01','2026-12-02')[0];
+check((int)$summary['hits']===3,'literal underscore not wildcard');
+$summary=$new->virtual($filtered,'2026-12-01','2026-12-02')[0];
+check((int)$summary['hits']===2&&(int)$summary['sessions']===1,'source counter path and alias filters');
+$traffic=$new->traffic('2026-12-01','2026-12-02');
+check($traffic['total']===3&&$traffic['channels']['search']['sources']['Яндекс']===1,'earliest time then ID');
+$traffic=$new->traffic('2026-12-02','2026-12-02');
+check($traffic['channels']['search']['sources']['Bing']===1,'range-local attribution');
+echo "OK: mixed history, aliases, case, literal filters, timestamp ties, range-local attribution, empty period parity\n";

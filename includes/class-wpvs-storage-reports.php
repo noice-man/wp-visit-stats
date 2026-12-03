@@ -136,7 +136,7 @@ final class WPVS_Storage_Reports {
         if ($kind==='daily') {$cols='e.local_day day,'.$cols;$group=' GROUP BY e.local_day ORDER BY e.local_day';}
         elseif ($kind==='names') {
             $joins[]='g';$name=$this->column('goals','goal_name');
-            $cols="{$name} goal_name,".$cols;$group=" GROUP BY BINARY {$name},{$name} ORDER BY hits DESC,BINARY goal_name LIMIT 300";
+            $cols="{$name} goal_name,".$cols;$group=" GROUP BY CAST(({$name}) AS BINARY),{$name} ORDER BY hits DESC,BINARY goal_name LIMIT 300";
         } elseif ($kind!=='summary') {throw new InvalidArgumentException('Unknown virtual report');}
         return self::query("SELECT {$cols} FROM ".$this->from('goals',$joins).' WHERE '.self::date_where()." AND ({$pred})".$group,array_merge(array($from,$to),$args));
     }
