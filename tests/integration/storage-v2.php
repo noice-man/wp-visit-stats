@@ -486,3 +486,54 @@ $failed=false;try{WPVS_Storage_Adapter::snapshot(function(){throw new RuntimeExc
 check($failed,'snapshot error propagates');
 check(WPVS_Storage_Adapter::snapshot(function(){return 7;})===7,'snapshot can reopen after rollback');
 echo "OK: bounded direct worker, dirty-date invalidation, consistent snapshot, rollup fallback and rebuild\n";
+
+
+// Non-destructive cold archive and restore on the disposable direct store.
+require_once dirname(__DIR__,2).'/includes/class-wpvs-storage-archive.php';
+$failed=false;try{WPVS_Storage_Archive::set_policy('bad',90);}catch(InvalidArgumentException $e){$failed=true;}
+check($failed,'retention mode validation');
+check(WPVS_Storage_Archive::set_policy('keep',90)['mode']==='keep','keep policy');
+check(WPVS_Storage_Adapter::cleanup('events','2027-01-01',5000)===0,'keep prevents automatic cleanup');
+check(WPVS_Storage_Archive::set_policy('archive',90)['mode']==='archive','archive policy');
+check(WPVS_Storage_Adapter::cleanup('goals','2027-01-01',5000)===0,'archive prevents automatic cleanup');
+$dir=sys_get_temp_dir().'/wpvs-cold-'.bin2hex(random_bytes(6));mkdir($dir,0700);
+try{
+    $failed=false;try{WPVS_Storage_Archive::create($to,$dir);}catch(RuntimeException $e){$failed=true;}
+    check($failed,'writer stop confirmation');
+    $archive=WPVS_Storage_Archive::create($to,$dir,true);
+    check($archive['source_match']&&is_file($archive['file'])&&$archive['compressed_bytes']>0,'verified archive published');
+    check((fileperms($archive['file'])&0777)===0600,'private file permissions');
+    check($archive['counts']['events']===(int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_events WHERE local_day='2026-12-02'"),'all event rows archived');
+    check($archive['counts']['goals']===(int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_goals WHERE local_day='2026-12-02'"),'all goal rows archived');
+    check(WPVS_Storage_Archive::verify($archive['file'])['sha256']===$archive['sha256'],'independent archive verification');
+    // Damage a valid JSON record without recomputing the footer.
+    $raw=gzdecode(file_get_contents($archive['file']));$lines=explode("\n",$raw);
+    $r=json_decode($lines[1],true);$r['row']['path']='/tampered/';$lines[1]=json_encode($r,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+    $bad=$dir.'/bad.gz';file_put_contents($bad,gzencode(implode("\n",$lines)));
+    $failed=false;try{WPVS_Storage_Archive::verify($bad);}catch(RuntimeException $e){$failed=true;}
+    check($failed,'checksum detects modified row');
+    $truncated=$dir.'/truncated.gz';file_put_contents($truncated,gzencode(implode("\n",array_slice(explode("\n",$raw),0,-2))."\n"));
+    $failed=false;try{WPVS_Storage_Archive::verify($truncated);}catch(RuntimeException $e){$failed=true;}
+    check($failed,'missing footer detected');
+    $restore=WPVS_Storage_Archive::restore($archive['file'],true);
+    $total=array_sum($archive['counts']);
+    check($restore['inserted']===0&&$restore['duplicates']===$total,'idempotent restore');
+    // Simulate missing records on disposable fixture, not through a production purge.
+    sql("DELETE FROM wp_wpvs_v2_events WHERE local_day='2026-12-02'");
+    sql("DELETE FROM wp_wpvs_v2_goals WHERE local_day='2026-12-02'");
+    $failed=false;try{WPVS_Storage_Archive::verify($archive['file'],true,true);}catch(RuntimeException $e){$failed=true;}
+    check($failed,'source comparison detects missing history');
+    $restore=WPVS_Storage_Archive::restore($archive['file'],true);
+    check($restore['inserted']===$total&&$restore['duplicates']===0,'restore missing day');
+    $restore=WPVS_Storage_Archive::restore($archive['file'],true);
+    check($restore['inserted']===0&&$restore['duplicates']===$total,'repeat restore safe');
+    $after=WPVS_Storage_Archive::create($to,$dir,true);
+    check($after['summary']===$archive['summary'],'restored daily metrics match');
+    // Reuse UID with a different value. Restore must refuse to overwrite.
+    sql("UPDATE wp_wpvs_v2_goals SET counter_id=987 WHERE local_day='2026-12-02'");
+    $failed=false;try{WPVS_Storage_Archive::restore($archive['file'],true);}catch(RuntimeException $e){$failed=true;}
+    check($failed,'restore refuses conflicting UID');
+    $empty=WPVS_Storage_Archive::create('2026-12-31',$dir,true);
+    check($empty['counts']===array('events'=>0,'goals'=>0),'empty day archive');
+}finally{foreach(glob($dir.'/*') as $file){unlink($file);}rmdir($dir);}
+echo "OK: archive retention policy, private gzip, checksum, complete source comparison, restore, conflict rejection and empty day\n";

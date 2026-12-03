@@ -443,7 +443,17 @@ final class WPVS_Admin {
         foreach ($flags as $key=>$label) {
             echo '<tr><th scope="row">'.esc_html($label).'</th><td><label><input type="checkbox" name="'.esc_attr($key).'" value="1" '.checked(!empty($o[$key]),true,false).' /> Включено</label></td></tr>';
         }
+        if (WPVS_Storage_Adapter::compact()&&class_exists('WPVS_Storage_Archive')) {
+            $p=WPVS_Storage_Archive::policy();
+            if (get_option(WPVS_Storage_Archive::POLICY,false)===false) {$p['days']=(int)$o['retention_days'];}
+            echo '<tr><th scope="row">Хранение компактных событий (тестовый режим)</th><td><select name="wpvs_v2_retention_mode">';
+            foreach(array('rolling'=>'Удалять по истечении срока','keep'=>'Хранить без автоматического удаления','archive'=>'Архивировать (удаление заблокировано)') as $mode=>$label) {
+                echo '<option value="'.esc_attr($mode).'" '.selected($p['mode'],$mode,false).'>'.esc_html($label).'</option>';
+            }
+            echo '</select> <input type="number" min="7" max="3650" name="wpvs_v2_retention_days" value="'.esc_attr($p['days']).'"> дней <input type="hidden" name="retention_days" value="'.esc_attr((int)$o['retention_days']).'"><p class="description">Архив создаётся вручную через WP-CLI. В режиме архивации автоматическое удаление отключено. Дневные значения уникальности не суммируются за период.</p></td></tr>';
+        } else {
         echo '<tr><th scope="row"><label for="wpvs_retention">Хранение событий</label></th><td><input type="number" id="wpvs_retention" min="7" max="730" name="retention_days" value="'.esc_attr((int)$o['retention_days']).'" /> дней <p class="description">По умолчанию 180. Очистка работает через WP-Cron и не требует внешнего сервиса.</p></td></tr>';
+        }
         echo '<tr><td colspan="2"><p class="description">Зеркалирование по умолчанию отключено. Перехват только публичных вызовов <code>ym(..., \'reachGoal\', ...)</code>; параметры цели (включая email, суммы и персональные данные) не копируются. В зависимости от порядка загрузки скриптов некоторые вызовы могут быть пропущены. Автоматические цели Метрики (например, клики/скроллы) не зеркалируются.</p></td></tr>';
         echo '</table><p class="submit"><button type="submit" class="button button-primary">Сохранить настройки</button></p></form>';
         echo '<div class="wpvs-panel"><h2>Согласие и конфиденциальность</h2><p>Плагин использует first-party cookie посетителя и сеанса, фиксирует путь страницы, домен источника, UTM и категории устройства/браузера. Сырые IP-адреса и User-Agent не сохраняются. Для целей дополнительно сохраняются только код цели, номер счётчика и признак источника без параметров <code>reachGoal</code>.</p>';
@@ -457,6 +467,12 @@ final class WPVS_Admin {
         $opts=array();
         foreach(array('enabled','exclude_logged_in','exclude_bots','respect_dnt','consent_required','goal_tracking','mirror_metrika') as $key){$opts[$key]=empty($_POST[$key])?0:1;}
         $opts['retention_days']=max(7,min(730,isset($_POST['retention_days'])?absint($_POST['retention_days']):180));
+        if (WPVS_Storage_Adapter::compact()&&class_exists('WPVS_Storage_Archive')&&isset($_POST['wpvs_v2_retention_mode'])) {
+            $mode=is_string($_POST['wpvs_v2_retention_mode'])?sanitize_key(wp_unslash($_POST['wpvs_v2_retention_mode'])):'';
+            $days=isset($_POST['wpvs_v2_retention_days'])&&is_scalar($_POST['wpvs_v2_retention_days'])?(int)$_POST['wpvs_v2_retention_days']:0;
+            try {WPVS_Storage_Archive::set_policy($mode,$days);}
+            catch(Throwable $e) {wp_die('Некорректная политика хранения.','',array('response'=>400));}
+        }
         update_option(WPVS_Core::OPTIONS,$opts,false);
         wp_safe_redirect(add_query_arg('updated',1,admin_url('admin.php?page=wp-visit-stats-settings')));
         exit;

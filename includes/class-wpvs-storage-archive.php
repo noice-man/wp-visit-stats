@@ -10,6 +10,7 @@ final class WPVS_Storage_Archive {
     private const MAX_LINE=65536;
     public static function policy() {
         $p=get_option(self::POLICY,array());
+        if (!is_array($p)) {$p=array('mode'=>'keep');}
         $mode=$p['mode']??'rolling';
         return array('mode'=>in_array($mode,array('rolling','keep','archive'),true)?$mode:'keep','days'=>max(7,min(3650,(int)($p['days']??180))));
     }
