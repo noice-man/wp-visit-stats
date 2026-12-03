@@ -496,6 +496,8 @@ check(WPVS_Storage_Archive::set_policy('keep',90)['mode']==='keep','keep policy'
 check(WPVS_Storage_Adapter::cleanup('events','2027-01-01',5000)===0,'keep prevents automatic cleanup');
 check(WPVS_Storage_Archive::set_policy('archive',90)['mode']==='archive','archive policy');
 check(WPVS_Storage_Adapter::cleanup('goals','2027-01-01',5000)===0,'archive prevents automatic cleanup');
+$archiveGoal=array_replace($importRow,array('event_uid'=>hash('sha256','cold-goal'),'created_at'=>'2026-12-02 12:00:00','local_day'=>'2026-12-02'));
+check(WPVS_Storage_Adapter::insert_import('goals',$archiveGoal)===1,'cold day includes goal fixture');
 $dir=sys_get_temp_dir().'/wpvs-cold-'.bin2hex(random_bytes(6));mkdir($dir,0700);
 try{
     $failed=false;try{WPVS_Storage_Archive::create($to,$dir);}catch(RuntimeException $e){$failed=true;}
