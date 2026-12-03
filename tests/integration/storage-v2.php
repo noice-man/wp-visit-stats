@@ -183,6 +183,7 @@ foreach(array_keys(WPVS_Storage_Rollups::schema()) as $suffix){sql('DROP TABLE w
 foreach(array_keys(WPVS_Storage_V2::schema()) as $suffix){sql('DROP TABLE wp_wpvs_v2_'.$suffix);}
 unset($GLOBALS['options'][WPVS_Storage_V2::STATE],$GLOBALS['options'][WPVS_Storage_Rollups::OPTION]);
 require dirname(__DIR__,2).'/includes/class-wpvs-storage-online.php';
+require_once dirname(__DIR__,2).'/includes/class-wpvs-storage-writer.php';
 require_once dirname(__DIR__,2).'/includes/class-wpvs-migration-admin.php';
 require_once dirname(__DIR__,2).'/includes/class-wpvs-storage-worker.php';
 check(!WPVS_Migration_Admin::enabled(),'wizard disabled by default');
@@ -295,7 +296,7 @@ check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_change_queue")===0,'n
 echo "OK: online trigger journal, rollback, interleaved DML, high-water catchup, dirty dates, report parity, retry and abort\n";
 
 // Direct compact writer on fresh lab tables. Legacy source remains unchanged.
-require dirname(__DIR__,2).'/includes/class-wpvs-storage-writer.php';
+require_once dirname(__DIR__,2).'/includes/class-wpvs-storage-writer.php';
 $expected=WPVS_Storage_Writer::digest(array('5','/tool/'));
 check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_pages WHERE digest=UNHEX('{$expected}')")===1,'PHP and migration SQL digest compatible');
 foreach(array_keys(WPVS_Storage_Rollups::schema()) as $suffix){sql('DROP TABLE wp_wpvs_v2_'.$suffix);}
