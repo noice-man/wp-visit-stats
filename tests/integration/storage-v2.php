@@ -563,3 +563,48 @@ sql("INSERT INTO wp_wpvs_v2_day_goals VALUES ('2026-11-30',{$id},123)");
 WPVS_Storage_Archive::gc('names','0',1000,true,true);
 check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_names WHERE id={$id}")===1,'rollup-only dictionary reference preserved');
 echo "OK: bounded dictionary garbage collection, dry run and raw/rollup reference protection\n";
+
+
+// Cold lifecycle: historical date guaranteed outside the retention window.
+$coldDay='2020-01-01';
+$coldView=array_replace($viewRow,array('event_uid'=>hash('sha256','cold-registered-view'),'created_at'=>$coldDay.' 10:00:00','local_day'=>$coldDay));
+$coldGoal=array_replace($importRow,array('event_uid'=>hash('sha256','cold-registered-goal'),'created_at'=>$coldDay.' 10:01:00','local_day'=>$coldDay));
+check(WPVS_Storage_Adapter::insert_import('events',$coldView)===1,'cold view fixture');
+check(WPVS_Storage_Adapter::insert_import('goals',$coldGoal)===1,'cold goal fixture');
+$dir=sys_get_temp_dir().'/wpvs-catalog-'.bin2hex(random_bytes(6));mkdir($dir,0700);
+$backupDir=$dir.'/backup';mkdir($backupDir,0700);
+try{
+    $arc=WPVS_Storage_Archive::next($dir,true);
+    check($arc['local_day']===$coldDay&&$arc['counts']===array('events'=>1,'goals'=>1),'next selects oldest day');
+    $backup=$backupDir.'/copy.gz';copy($arc['file'],$backup);chmod($backup,0600);
+    $failed=false;try{WPVS_Storage_Archive::purge($arc['file'],$arc['file'],true);}catch(RuntimeException $e){$failed=true;}
+    check($failed,'same archive not independent copy');
+    $failed=false;try{WPVS_Storage_Archive::purge($arc['file'],$backup,false);}catch(RuntimeException $e){$failed=true;}
+    check($failed,'purge requires stopped writers');
+    sql("CREATE TRIGGER test_cold_delete_failure BEFORE DELETE ON wp_wpvs_v2_goals FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='forced cold purge failure'");
+    $failed=false;try{WPVS_Storage_Archive::purge($arc['file'],$backup,true);}catch(RuntimeException $e){$failed=true;}
+    check($failed,'forced purge failure');
+    check(WPVS_Storage_Archive::archived_days()===array(),'catalog rolled back');
+    check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_events WHERE local_day='{$coldDay}'")===1,'first fact deletion rolled back');
+    sql('DROP TRIGGER test_cold_delete_failure');
+    $result=WPVS_Storage_Archive::purge($arc['file'],$backup,true);
+    check($result['removed']===array('events'=>1,'goals'=>1),'both fact tables purged');
+    check(is_file($arc['file'])&&is_file($backup),'both files retained');
+    $cat=WPVS_Storage_Archive::archived_days($coldDay,$coldDay);
+    check(count($cat)===1&&$cat[0]['summary']===$arc['summary'],'archived daily snapshot preserved');
+    check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_events WHERE local_day='{$coldDay}'")===0,'raw event removed');
+    check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_goals WHERE local_day='{$coldDay}'")===0,'raw goal removed');
+    $failed=false;try{(new WPVS_Storage_Reports(true))->summary($coldDay,$coldDay);}catch(RuntimeException $e){$failed=true;}
+    check($failed,'full report refuses cold period');
+    $failed=false;try{WPVS_Goals::overview($coldDay,$coldDay);}catch(RuntimeException $e){$failed=true;}
+    check($failed,'compatibility report refuses cold period');
+    $failed=false;try{WPVS_Storage_Adapter::export_batch('events','0',500);}catch(RuntimeException $e){$failed=true;}
+    check($failed,'complete transfer refuses partial hot-only export');
+    check(WPVS_Storage_Adapter::insert_import('events',$coldView)===false,'late import refused while date cold');
+    check((int)(new WPVS_Storage_Reports(true))->summary($from,$to)['views']>0,'unaffected hot report works');
+    $restore=WPVS_Storage_Archive::rehydrate($backup,true);
+    check($restore['inserted']===2&&WPVS_Storage_Archive::archived_days()===array(),'rehydrate releases cold marker');
+    check((int)(new WPVS_Storage_Reports(true))->summary($coldDay,$coldDay)['views']===1,'full reports available again');
+    check((int)WPVS_Goals::overview($coldDay,$coldDay)[0]['hits']===1,'restored goal available');
+}finally{foreach(glob($backupDir.'/*') as $file){unlink($file);}rmdir($backupDir);foreach(glob($dir.'/*') as $file){unlink($file);}rmdir($dir);}
+echo "OK: cold lifecycle, independent copies, transactional purge rollback, archived summary, late import and full report guards, rehydration\n";

@@ -326,11 +326,13 @@ final class WPVS_Storage_Archive {
     public static function purge($path,$backup,$stopped=false) {
         self::stopped($stopped);self::standalone();
         if (self::policy()['mode']!=='archive') {throw new RuntimeException('Archive retention mode required');}
+        if (!is_string($path)||!is_string($backup)||is_link($path)||is_link($backup)) {throw new RuntimeException('Local non-symlink archive files required');}
         $path=realpath($path);$backup=realpath($backup);
         if (!$path||!$backup||$path===$backup||!is_file($path)||!is_file($backup)) {throw new RuntimeException('Two independently retained archive files required');}
         $a=stat($path);$b=stat($backup);
         if (!$a||!$b||($a['dev']===$b['dev']&&$a['ino']===$b['ino'])) {throw new RuntimeException('Backup must not be a hard link');}
         self::directory(dirname($path));self::directory(dirname($backup));
+        if (($a['mode']&0077)!==0||($b['mode']&0077)!==0) {throw new RuntimeException('Both archive files must have private permissions');}
         $v=self::verify($path,true,true);$copy=self::verify($backup);
         if ($v['sha256']!==$copy['sha256']) {throw new RuntimeException('Independent archive copy differs');}
         $day=$v['local_day'];if ($day>=self::cutoff()) {throw new RuntimeException('Day is not outside raw retention window');}
