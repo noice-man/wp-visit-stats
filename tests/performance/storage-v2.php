@@ -34,7 +34,7 @@ check((int)$wpdb->get_var("SELECT COUNT(*) FROM information_schema.TABLES WHERE 
 define('WPVS_VERSION','1.2.0-dev');
 function wp_timezone(){return new DateTimeZone('Europe/Moscow');}
 function wp_parse_url($u,$part=-1){return parse_url($u,$part);}
-function home_url($path='/'){return 'https://example.test'.$path;}
+function home_url($path='/'){return 'https://'.(getenv('WPVS_BENCH_SITE_HOST')?:'example.test').$path;}
 function wp_json_encode($v,$flags=0){return json_encode($v,$flags);}
 foreach(array('admin','traffic','virtual-goals','funnels','storage-rollups','storage-reports','storage-writer') as $class){
     require_once dirname(__DIR__,2).'/includes/class-wpvs-'.$class.'.php';
@@ -56,7 +56,7 @@ function batch($kind,$rows){
     global $fields;
     if(!$rows)return;
     $tuples=array();$columns=$fields[$kind];
-    if (getenv('WPVS_BENCH_NDJSON')) {array_unshift($columns,'id');}
+    if (array_key_exists('id',$rows[0])) {array_unshift($columns,'id');}
     foreach($rows as $row){
         $a=array();foreach($columns as $k){
             if(!array_key_exists($k,$row))throw new RuntimeException('Missing source field '.$k);
@@ -243,7 +243,7 @@ foreach(array('events','goals') as $kind){
     }
 }
 foreach($write as &$k){foreach($k as &$v){$v=metric($v);}unset($v);}unset($k);
-$result=array('dataset'=>$mode,'schema_profile'=>$profile,'index_allocated_bytes'=>$indexSizes,'counts'=>$counts,'engine'=>$wpdb->get_var('SELECT VERSION()'),'buffer_pool_bytes'=>(int)$wpdb->get_var('SELECT @@innodb_buffer_pool_size'),'from'=>$from,'to'=>$to,'full_row_verification'=>true,'report_parity'=>$focus==='all','goal_strategy_parity'=>true,'goal_strategy_comparison'=>$goalComparison,'selected_goal_strategy'=>array('compact'=>(new WPVS_Storage_Reports(true,false))->goal_strategy_for(12),'rollup'=>(new WPVS_Storage_Reports(true,true))->goal_strategy_for(12)),'focus'=>$focus,'load_seconds'=>$load,'migration_seconds'=>$copy,'copy_batch_limit'=>$batchLimit,'copy_batch_metrics'=>$copyStats,'verification_seconds'=>$verify,'rollup_build_seconds'=>$roll,'sizes'=>array('legacy'=>$legacy,'compact'=>$compact,'rollups'=>$rollups,'legacy_mib'=>mib($legacy),'compact_mib'=>mib($compact),'compact_plus_rollups_mib'=>mib(array_merge($compact,$rollups))),'reports'=>$reports,'single_write_microbenchmark'=>$write,'limitations'=>'Synthetic distribution differs from actual Convertico. MySQL metadata estimates; no HTTP, concurrency, cold-cache control, import normalizer or legacy linking in write baseline. Dashboard sum is query calculation only. Three samples, p95 is maximum; not a production SLA.');
+$result=array('dataset'=>$mode,'schema_profile'=>$profile,'index_allocated_bytes'=>$indexSizes,'counts'=>$counts,'engine'=>$wpdb->get_var('SELECT VERSION()'),'buffer_pool_bytes'=>(int)$wpdb->get_var('SELECT @@innodb_buffer_pool_size'),'from'=>$from,'to'=>$to,'full_row_verification'=>true,'report_parity'=>$focus==='all','goal_strategy_parity'=>true,'goal_strategy_comparison'=>$goalComparison,'selected_goal_strategy'=>array('compact'=>(new WPVS_Storage_Reports(true,false))->goal_strategy_for(12),'rollup'=>(new WPVS_Storage_Reports(true,true))->goal_strategy_for(12)),'focus'=>$focus,'load_seconds'=>$load,'migration_seconds'=>$copy,'copy_batch_limit'=>$batchLimit,'copy_batch_metrics'=>$copyStats,'verification_seconds'=>$verify,'rollup_build_seconds'=>$roll,'sizes'=>array('legacy'=>$legacy,'compact'=>$compact,'rollups'=>$rollups,'legacy_mib'=>mib($legacy),'compact_mib'=>mib($compact),'compact_plus_rollups_mib'=>mib(array_merge($compact,$rollups))),'reports'=>$reports,'single_write_microbenchmark'=>$write,'limitations'=>($file?'Private exported records, recreated legacy schema; not the production hosting environment. ':'Synthetic distribution differs from actual Convertico. ').'MySQL metadata estimates; no HTTP, concurrency, cold-cache control, import normalizer or legacy linking in write baseline. Dashboard sum is query calculation only. Three samples, p95 is maximum; not a production SLA.');
 $out=getenv('WPVS_BENCH_RESULT')?:'wpvs-benchmark-result.json';
 check(file_put_contents($out,json_encode($result,JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR))!==false,'save benchmark');
 echo json_encode($result,JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR)."\n";

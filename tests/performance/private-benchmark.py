@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -52,8 +53,11 @@ def main():
     p.add_argument("export", type=Path, help="Local ZIP or NDJSON export")
     p.add_argument("--engine", choices=IMAGES, default="mariadb")
     p.add_argument("--profile", choices=["narrow", "baseline"], default="narrow")
+    p.add_argument("--site-host", default="convertico.ru", help="Original site hostname for first-touch attribution")
     p.add_argument("--output", type=Path, default=Path("wpvs-private-result.json"))
     args = p.parse_args()
+    if not re.fullmatch(r'[A-Za-z0-9.-]{1,190}', args.site_host):
+        p.error('Use a hostname without protocol, path or port')
     root = Path(__file__).resolve().parents[2]
     source = args.export.resolve(strict=True)
     output = args.output.resolve()
@@ -108,6 +112,7 @@ def main():
                        "-e","WPVS_BENCH_DB_HOST=wpvs-db","-e","WPVS_BENCH_NDJSON=/input.ndjson",
                        "-e","WPVS_BENCH_RESULT=/result/result.json",
                        "-e",f"WPVS_BENCH_PROFILE={args.profile}","-e","WPVS_BENCH_FOCUS=all",
+                       "-e",f"WPVS_BENCH_SITE_HOST={args.site_host}",
                        image,"php","/repo/tests/performance/storage-v2.php")
                 data = json.loads((outdir/"result.json").read_text())
                 if data.get("dataset") != "private-export" or not data.get("full_row_verification") or not data.get("report_parity"):

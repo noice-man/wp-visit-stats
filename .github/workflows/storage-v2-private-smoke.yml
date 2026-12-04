@@ -1,0 +1,28 @@
+name: Private runner synthetic smoke
+on:
+  push:
+    branches: [feature/storage-v2]
+    paths: ['tests/performance/private-benchmark.py', 'tests/performance/storage-v2.php', 'tests/performance/private-fixture.py', '.github/workflows/storage-v2-private-smoke.yml']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [mysql, mariadb]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/performance/private-fixture.py "$RUNNER_TEMP/fixture.zip"
+      - run: python3 tests/performance/private-benchmark.py "$RUNNER_TEMP/fixture.zip" --engine ${{ matrix.engine }} --output "$RUNNER_TEMP/result.json"
+      - run: |
+          python3 - "$RUNNER_TEMP/result.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as f: r=json.load(f)
+          assert r["counts"] == {"events":4, "goals":4}
+          assert r["full_row_verification"] and r["report_parity"]
+          assert r["dataset"] == "private-export"
+          print("OK: synthetic private runner, preserved source row IDs, all report parity")
+          PY
