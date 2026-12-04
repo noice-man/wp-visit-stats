@@ -33,6 +33,27 @@ jobs:
           name: rc1-installable-zip
           path: ${{ runner.temp }}/artifacts/
           retention-days: 30
+      - name: Assemble local trial kit (no history or credentials)
+        run: |
+          set -euo pipefail
+          kit="$RUNNER_TEMP/kit/WPVS-RC1-Trial"
+          mkdir -p "$kit/benchmark/tests/performance" "$kit/benchmark/includes"
+          cp "$RUNNER_TEMP/artifacts/"* "$kit/"
+          cp -a includes/. "$kit/benchmark/includes/"
+          cp tests/performance/{private-benchmark.py,storage-v2.php,private-fixture.py} "$kit/benchmark/tests/performance/"
+          cp tools/rc1-trial/{run-mac.command,run-windows.cmd,START-HERE.md} "$kit/"
+          chmod +x "$kit/run-mac.command"
+          cp docs/{RC1-install.md,storage-v2-deployment-checklist.md,storage-v2-private-benchmark.md} "$kit/"
+          python3 "$kit/benchmark/tests/performance/private-benchmark.py" --help
+          (cd "$kit" && sha256sum -c SHA256SUMS)
+          cd "$RUNNER_TEMP/kit"
+          zip -qr "$RUNNER_TEMP/WPVS-RC1-Trial.zip" WPVS-RC1-Trial
+          unzip -tq "$RUNNER_TEMP/WPVS-RC1-Trial.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rc1-trial-kit
+          path: ${{ runner.temp }}/WPVS-RC1-Trial.zip
+          retention-days: 30
   wordpress:
     needs: package
     runs-on: ubuntu-latest
