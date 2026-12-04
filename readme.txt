@@ -2,8 +2,8 @@
 Contributors: noice-man
 Tags: analytics, visitors, statistics, pageviews, privacy
 Requires at least: 6.0
-Requires PHP: 7.4
-Stable tag: 1.1.2
+Requires PHP: 8.2
+Stable tag: 1.2.0-rc.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -26,6 +26,13 @@ No. Tracking requires your WordPress server, PHP and database to work.
 Yes, use the consent_required option and the JavaScript API documented in docs/SETUP.md.
 
 == Changelog ==
+= 1.2.0-rc.1 =
+* Тестовая сборка для изолированной копии, не рабочее обновление. WPR Update Hub и автообновление этого плагина отключены.
+* Компактные таблицы, пакетная миграция, сверка, управляемое переключение и откат.
+* Дневные агрегаты, оптимизированные отчёты, аналитический ZIP, диагностика хранилища.
+* Миграция не запускается при активации. Требуются отдельные лабораторные флаги, WP-CLI и проверенная резервная копия.
+* Холодный архив и освобождение резервных таблиц — только отдельно подтверждённые операции на тестовой копии.
+
 = 1.1.2 =
 * Добавлен конструктор воронок из виртуальных целей и закрепление до трёх воронок на главной странице.
 * Дашборд загружает отчёт асинхронно, кеширует результаты на пять минут и показывает время расчёта блоков.

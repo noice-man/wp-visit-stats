@@ -17,6 +17,12 @@ switch($stage){
         expect(count_table('wpvs_goals')===2,'legacy goals');
         break;
     case 'migrate':
+        expect(WPVS_VERSION==='1.2.0-rc.1','installed actual release candidate archive');
+        $plugin=plugin_basename(WPVS_FILE);
+        $offer=(object)array('response'=>array($plugin=>(object)array('new_version'=>'9.9.9'),'other/other.php'=>(object)array('new_version'=>'2.0.0')));
+        $filtered=apply_filters('site_transient_update_plugins',$offer);
+        expect(!isset($filtered->response[$plugin])&&isset($filtered->response['other/other.php']),'candidate ignores own cached update offer only');
+        expect(apply_filters('auto_update_plugin',true,(object)array('plugin'=>$plugin))===false,'candidate auto update disabled');
         expect(!WPVS_Storage_Adapter::compact(),'legacy routing after replacing files');
         expect(count_table('wpvs_events')===1&&count_table('wpvs_goals')===2,'existing data survived upgrade');
         expect(WPVS_Migration_Admin::preflight()['can_init'],'migration preflight with real wpdb');

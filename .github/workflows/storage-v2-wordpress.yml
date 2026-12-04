@@ -6,7 +6,35 @@ on:
 permissions:
   contents: read
 jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          coverage: none
+      - name: Build candidate archive
+        run: |
+          set -euo pipefail
+          grep -Fx ' * Version: 1.2.0-rc.1' wp-visit-stats.php
+          grep -Fx 'Stable tag: 1.2.0-rc.1' readme.txt
+          mkdir -p "$RUNNER_TEMP/package/wp-visit-stats" "$RUNNER_TEMP/artifacts"
+          git archive HEAD wp-visit-stats.php readme.txt README.md CHANGELOG.md LICENSE includes assets docs | tar -x -C "$RUNNER_TEMP/package/wp-visit-stats"
+          find "$RUNNER_TEMP/package" -name '*.php' -print0 | xargs -0 -n1 php -l
+          cd "$RUNNER_TEMP/package"
+          zip -qr "$RUNNER_TEMP/artifacts/wp-visit-stats-1.2.0-rc.1.zip" wp-visit-stats
+          cd "$RUNNER_TEMP/artifacts"
+          unzip -tq wp-visit-stats-1.2.0-rc.1.zip
+          sha256sum wp-visit-stats-1.2.0-rc.1.zip > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rc1-installable-zip
+          path: ${{ runner.temp }}/artifacts/
+          retention-days: 30
   wordpress:
+    needs: package
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -72,13 +100,18 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           python3 tests/wordpress/http-acceptance.py baseline
           wp --path="$WPVS_ROOT" eval-file "$GITHUB_WORKSPACE/tests/wordpress/acceptance.php" baseline
+      - uses: actions/download-artifact@v4
+        with:
+          name: rc1-installable-zip
+          path: ${{ runner.temp }}/rc1
       - name: Replace plugin code and migrate using actual wpdb
         run: |
           set -euo pipefail
           dest="$WPVS_ROOT/wp-content/plugins/wp-visit-stats"
           rm -rf "$dest"
-          mkdir -p "$dest"
-          git archive HEAD | tar -x -C "$dest"
+          (cd "$RUNNER_TEMP/rc1" && sha256sum -c SHA256SUMS)
+          unzip -q "$RUNNER_TEMP/rc1/wp-visit-stats-1.2.0-rc.1.zip" -d "$WPVS_ROOT/wp-content/plugins"
+          test -f "$dest/wp-visit-stats.php"
           wp --path="$WPVS_ROOT" config set WPVS_STORAGE_LAB_ADMIN true --raw
           wp --path="$WPVS_ROOT" config set WPVS_STORAGE_LAB_CUTOVER true --raw
           wp --path="$WPVS_ROOT" config set WPVS_STORAGE_LAB_CRON true --raw
