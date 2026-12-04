@@ -154,8 +154,19 @@ $load=round(microtime(true)-$start,2);echo "Loaded ".json_encode($counts)." in {
 $legacy=bytes(array('wp_wpvs_events','wp_wpvs_goals'));
 $start=microtime(true);WPVS_Storage_V2::init();
 if($profile==='narrow'){narrow_schema();}
+$batchLimit=(int)(getenv('WPVS_BENCH_COPY_BATCH')?:'10000');
+check($batchLimit>=100&&$batchLimit<=10000,'copy batch 100..10000');
+$copyStats=array();
 foreach(array_keys($counts) as $kind){
-    do{$part=WPVS_Storage_V2::copy($kind,10000);}while(!$part['done']);
+    $times=array();$copiedStart=microtime(true);
+    do{
+        $t=microtime(true);$part=WPVS_Storage_V2::copy($kind,$batchLimit);
+        $times[]=(microtime(true)-$t)*1000;
+        if(count($times)===1||count($times)%10===0||$part['done']){
+            echo "Copy progress {$kind}: batch ".count($times).", cursor ".$part['cursor'].", last ".round(end($times),1)." ms\n";
+        }
+    }while(!$part['done']);
+    $copyStats[$kind]=array_merge(metric($times),array('seconds'=>round(microtime(true)-$copiedStart,2),'max_ms'=>round(max($times),2)));
     echo "Copied {$kind}\n";
 }
 $copy=round(microtime(true)-$start,2);
@@ -239,7 +250,7 @@ foreach(array('events','goals') as $kind){
     }
 }
 foreach($write as &$k){foreach($k as &$v){$v=metric($v);}unset($v);}unset($k);
-$result=array('dataset'=>$mode,'schema_profile'=>$profile,'index_allocated_bytes'=>$indexSizes,'counts'=>$counts,'engine'=>$wpdb->get_var('SELECT VERSION()'),'buffer_pool_bytes'=>(int)$wpdb->get_var('SELECT @@innodb_buffer_pool_size'),'from'=>$from,'to'=>$to,'full_row_verification'=>true,'report_parity'=>$focus==='all','goal_strategy_parity'=>true,'goal_strategy_comparison'=>$goalComparison,'focus'=>$focus,'load_seconds'=>$load,'migration_seconds'=>$copy,'verification_seconds'=>$verify,'rollup_build_seconds'=>$roll,'sizes'=>array('legacy'=>$legacy,'compact'=>$compact,'rollups'=>$rollups,'legacy_mib'=>mib($legacy),'compact_mib'=>mib($compact),'compact_plus_rollups_mib'=>mib(array_merge($compact,$rollups))),'reports'=>$reports,'single_write_microbenchmark'=>$write,'limitations'=>'Synthetic distribution differs from actual Convertico. MySQL metadata estimates; no HTTP, concurrency, cold-cache control, import normalizer or legacy linking in write baseline. Dashboard sum is query calculation only. Three samples, p95 is maximum; not a production SLA.');
+$result=array('dataset'=>$mode,'schema_profile'=>$profile,'index_allocated_bytes'=>$indexSizes,'counts'=>$counts,'engine'=>$wpdb->get_var('SELECT VERSION()'),'buffer_pool_bytes'=>(int)$wpdb->get_var('SELECT @@innodb_buffer_pool_size'),'from'=>$from,'to'=>$to,'full_row_verification'=>true,'report_parity'=>$focus==='all','goal_strategy_parity'=>true,'goal_strategy_comparison'=>$goalComparison,'focus'=>$focus,'load_seconds'=>$load,'migration_seconds'=>$copy,'copy_batch_limit'=>$batchLimit,'copy_batch_metrics'=>$copyStats,'verification_seconds'=>$verify,'rollup_build_seconds'=>$roll,'sizes'=>array('legacy'=>$legacy,'compact'=>$compact,'rollups'=>$rollups,'legacy_mib'=>mib($legacy),'compact_mib'=>mib($compact),'compact_plus_rollups_mib'=>mib(array_merge($compact,$rollups))),'reports'=>$reports,'single_write_microbenchmark'=>$write,'limitations'=>'Synthetic distribution differs from actual Convertico. MySQL metadata estimates; no HTTP, concurrency, cold-cache control, import normalizer or legacy linking in write baseline. Dashboard sum is query calculation only. Three samples, p95 is maximum; not a production SLA.');
 $out=getenv('WPVS_BENCH_RESULT')?:'wpvs-benchmark-result.json';
 check(file_put_contents($out,json_encode($result,JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR))!==false,'save benchmark');
 echo json_encode($result,JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR)."\n";

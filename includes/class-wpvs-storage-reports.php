@@ -10,7 +10,7 @@ final class WPVS_Storage_Reports {
     private $rollups=false;
     private $coverage=array();
     private $goal_strategy;
-    public function __construct($compact=true,$rollups=false,$goal_strategy='split') {
+    public function __construct($compact=true,$rollups=false,$goal_strategy='joined') {
         if (!in_array($goal_strategy,array('split','joined','per_name'),true)) {throw new InvalidArgumentException('Unknown goal query strategy');}
         $this->compact=(bool)$compact;$this->rollups=$this->compact&&(bool)$rollups;
         $this->goal_strategy=$goal_strategy;

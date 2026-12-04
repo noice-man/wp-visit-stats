@@ -2,7 +2,7 @@ name: Storage v2 scale benchmark
 on:
   push:
     branches: [feature/storage-v2]
-    paths: ['tests/performance/storage-v2.php', '.github/workflows/storage-v2-performance.yml', 'includes/class-wpvs-storage-reports.php']
+    paths: ['tests/performance/storage-v2.php', '.github/workflows/storage-v2-performance.yml', 'includes/class-wpvs-storage-reports.php', 'includes/class-wpvs-storage-v2.php']
   workflow_dispatch:
     inputs:
       scale:
@@ -61,6 +61,7 @@ jobs:
           WPVS_BENCH_SCALE: ${{ inputs.scale || '0.2' }}
           WPVS_BENCH_PROFILE: ${{ inputs.profile || 'narrow' }}
           WPVS_BENCH_FOCUS: ${{ inputs.focus || 'goals' }}
+          WPVS_BENCH_COPY_BATCH: '10000'
       - uses: actions/upload-artifact@v4
         with:
           name: wpvs-benchmark-${{ matrix.name }}

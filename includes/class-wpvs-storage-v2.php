@@ -115,7 +115,10 @@ final class WPVS_Storage_V2 {
         $out='';
         foreach(self::maps($kind) as $name=>$map) {
             $alias='d_'.$name;
-            $out.=" JOIN ".self::table($name)." {$alias} ON {$alias}.digest=".self::digest($map);
+            // The bounded source range must drive the copy. A dictionary-first
+            // plan can repeatedly scan the entire source range (notably MariaDB).
+            // Each digest is uniquely indexed, so look up one dictionary tuple.
+            $out.=" STRAIGHT_JOIN ".self::table($name)." {$alias} FORCE INDEX (digest) ON {$alias}.digest=".self::digest($map);
         }
         return $out;
     }
