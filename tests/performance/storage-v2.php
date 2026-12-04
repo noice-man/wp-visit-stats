@@ -182,6 +182,18 @@ do{$r=WPVS_Storage_Rollups::build_range($next,$to,31);$next=$r['next_from'];}whi
 $roll=round(microtime(true)-$start,2);
 $rollups=bytes(array_map(function($k){return 'wp_wpvs_v2_'.$k;},array_keys(WPVS_Storage_Rollups::schema())));
 $indexSizes=index_sizes(array_keys(array_merge($legacy,$compact,$rollups)));
+// Independent period totals for comparison with a local NDJSON audit.
+$referenceTotals=array();
+foreach(array('events','goals') as $kind){
+    $legacyTable='wp_wpvs_'.$kind;
+    $metric=$kind==='events'?'views':'hits';
+    $referenceTotals[$kind]=$wpdb->get_row("SELECT COUNT(*) {$metric},COUNT(DISTINCT COALESCE(visitor_key,visitor_hash)) visitors,COUNT(DISTINCT COALESCE(session_key,session_hash)) sessions FROM {$legacyTable}",ARRAY_A);
+    check(!$wpdb->last_error&&is_array($referenceTotals[$kind]),'reference period totals');
+    $fact='wp_wpvs_v2_'.$kind;
+    $compactTotals=$wpdb->get_row("SELECT COUNT(*) {$metric},COUNT(DISTINCT COALESCE(v.portable,v.hash)) visitors,COUNT(DISTINCT COALESCE(s.portable,s.hash)) sessions FROM {$fact} e JOIN wp_wpvs_v2_visitors v ON v.id=e.visitor_id JOIN wp_wpvs_v2_sessions s ON s.id=e.session_id",ARRAY_A);
+    check(!$wpdb->last_error&&WPVS_Storage_Reports::canonical($referenceTotals[$kind])===WPVS_Storage_Reports::canonical($compactTotals),'whole period totals parity '.$kind);
+    $referenceTotals[$kind]=array_map('intval',$referenceTotals[$kind]);
+}
 $rules=array();
 foreach(array('start','succes','download') as $name){$rules[$name]=array('name'=>$name,'logic'=>'all','conditions'=>array(array('op'=>'contains','value'=>$name)),'source'=>'','counter_id'=>'','path'=>'');}
 $funnel=array('name'=>'Lab funnel','steps'=>array_keys($rules),'metric'=>'hits','pinned'=>1);
@@ -243,7 +255,7 @@ foreach(array('events','goals') as $kind){
     }
 }
 foreach($write as &$k){foreach($k as &$v){$v=metric($v);}unset($v);}unset($k);
-$result=array('dataset'=>$mode,'schema_profile'=>$profile,'index_allocated_bytes'=>$indexSizes,'counts'=>$counts,'engine'=>$wpdb->get_var('SELECT VERSION()'),'buffer_pool_bytes'=>(int)$wpdb->get_var('SELECT @@innodb_buffer_pool_size'),'from'=>$from,'to'=>$to,'full_row_verification'=>true,'report_parity'=>$focus==='all','goal_strategy_parity'=>true,'goal_strategy_comparison'=>$goalComparison,'selected_goal_strategy'=>array('compact'=>(new WPVS_Storage_Reports(true,false))->goal_strategy_for(12),'rollup'=>(new WPVS_Storage_Reports(true,true))->goal_strategy_for(12)),'focus'=>$focus,'load_seconds'=>$load,'migration_seconds'=>$copy,'copy_batch_limit'=>$batchLimit,'copy_batch_metrics'=>$copyStats,'verification_seconds'=>$verify,'rollup_build_seconds'=>$roll,'sizes'=>array('legacy'=>$legacy,'compact'=>$compact,'rollups'=>$rollups,'legacy_mib'=>mib($legacy),'compact_mib'=>mib($compact),'compact_plus_rollups_mib'=>mib(array_merge($compact,$rollups))),'reports'=>$reports,'single_write_microbenchmark'=>$write,'limitations'=>($file?'Private exported records, recreated legacy schema; not the production hosting environment. ':'Synthetic distribution differs from actual Convertico. ').'MySQL metadata estimates; no HTTP, concurrency, cold-cache control, import normalizer or legacy linking in write baseline. Dashboard sum is query calculation only. Three samples, p95 is maximum; not a production SLA.');
+$result=array('dataset'=>$mode,'schema_profile'=>$profile,'index_allocated_bytes'=>$indexSizes,'counts'=>$counts,'period_totals'=>$referenceTotals,'engine'=>$wpdb->get_var('SELECT VERSION()'),'buffer_pool_bytes'=>(int)$wpdb->get_var('SELECT @@innodb_buffer_pool_size'),'from'=>$from,'to'=>$to,'full_row_verification'=>true,'report_parity'=>$focus==='all','goal_strategy_parity'=>true,'goal_strategy_comparison'=>$goalComparison,'selected_goal_strategy'=>array('compact'=>(new WPVS_Storage_Reports(true,false))->goal_strategy_for(12),'rollup'=>(new WPVS_Storage_Reports(true,true))->goal_strategy_for(12)),'focus'=>$focus,'load_seconds'=>$load,'migration_seconds'=>$copy,'copy_batch_limit'=>$batchLimit,'copy_batch_metrics'=>$copyStats,'verification_seconds'=>$verify,'rollup_build_seconds'=>$roll,'sizes'=>array('legacy'=>$legacy,'compact'=>$compact,'rollups'=>$rollups,'legacy_mib'=>mib($legacy),'compact_mib'=>mib($compact),'compact_plus_rollups_mib'=>mib(array_merge($compact,$rollups))),'reports'=>$reports,'single_write_microbenchmark'=>$write,'limitations'=>($file?'Private exported records, recreated legacy schema; not the production hosting environment. ':'Synthetic distribution differs from actual Convertico. ').'MySQL metadata estimates; no HTTP, concurrency, cold-cache control, import normalizer or legacy linking in write baseline. Dashboard sum is query calculation only. Three samples, p95 is maximum; not a production SLA.');
 $out=getenv('WPVS_BENCH_RESULT')?:'wpvs-benchmark-result.json';
 check(file_put_contents($out,json_encode($result,JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR))!==false,'save benchmark');
 echo json_encode($result,JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR)."\n";

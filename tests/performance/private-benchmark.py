@@ -54,6 +54,7 @@ def main():
     p.add_argument("--engine", choices=IMAGES, default="mariadb")
     p.add_argument("--profile", choices=["narrow", "baseline"], default="narrow")
     p.add_argument("--site-host", default="convertico.ru", help="Original site hostname for first-touch attribution")
+    p.add_argument("--reference", type=Path, help="Optional independent report-audit JSON; requires exact totals and range")
     p.add_argument("--output", type=Path, default=Path("wpvs-private-result.json"))
     args = p.parse_args()
     if not re.fullmatch(r'[A-Za-z0-9.-]{1,190}', args.site_host):
@@ -117,10 +118,21 @@ def main():
                 data = json.loads((outdir/"result.json").read_text())
                 if data.get("dataset") != "private-export" or not data.get("full_row_verification") or not data.get("report_parity"):
                     raise RuntimeError("Full verification not confirmed")
+                if args.reference:
+                    reference = json.loads(args.reference.read_text(encoding="utf-8"))
+                    expected = {"events": reference["reports"]["period"]["metrics"],
+                                "goals": reference["reports"]["goals_summary"]["metrics"]}
+                    match = (reference.get("all_match") is True
+                             and reference.get("source_counts") == data["counts"]
+                             and reference.get("period") == [data["from"], data["to"]]
+                             and expected == data["period_totals"])
+                    data["independent_reference_match"] = match
                 # Exclusive creation: never overwrite existing user files.
                 with output.open("x", encoding="utf-8") as f:
                     json.dump(data, f, ensure_ascii=False, indent=2)
                 print("Verified aggregate benchmark:", output)
+                if args.reference and not data["independent_reference_match"]:
+                    raise RuntimeError("Independent reference differs; inspect aggregate result")
             finally:
                 for command in [("rm","-f",token+"-bench"),("rm","-f",db),("volume","rm",volume),("network","rm",net)]:
                     subprocess.run(["docker",*command],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)

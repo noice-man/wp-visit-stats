@@ -110,7 +110,7 @@ final class WPVS_Storage_Reports {
             $ready=$this->ready($from,$to);
             if ($ready&&$from===$to) {
                 // A daily snapshot already contains exact unique counts for that day.
-                return self::query('SELECT views,visitors,sessions FROM '.self::table('day_summary').' WHERE local_day=%s',array($from))[0];
+                return self::query('SELECT COALESCE(SUM(views),0) views,COALESCE(SUM(visitors),0) visitors,COALESCE(SUM(sessions),0) sessions FROM '.self::table('day_summary').' WHERE local_day=%s',array($from))[0];
             }
             $result=$ready
                 ?self::query('SELECT COALESCE(SUM(views),0) views FROM '.self::table('day_summary').' WHERE local_day BETWEEN %s AND %s',$args)[0]

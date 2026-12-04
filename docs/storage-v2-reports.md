@@ -17,3 +17,7 @@ Still pending: precomputed rollups, exact unique sets at arbitrary date ranges, 
 ## Prepared daily facts
 
 After verifying a frozen clone, run `wp wpvs storage-lab rollup --frozen-copy --from=2026-10-11 --to=2026-12-03 --limit-days=7`. Repeat with the returned `next_from` until `done=true`. Each day is transactionally replaced. Summary includes explicit zero-activity coverage markers; partial coverage falls back to raw compact queries. The benchmark adds rollup timings and equality checks when every requested day is ready. Daily facts accelerate daily trends, goal ranking, device/browser/referrer/UTM breakdowns, and first-hit traffic attribution. Overall distincts, goal distincts, and virtual/funnel reports still query compact event rows. The daily session facts keep effective identity and first timestamp/ID, not just counts, so cross-day deduplication remains exact. Live invalidation and refresh are not implemented. Do not use this on a changing dataset.
+
+## Empty dates and snapshot reuse
+
+Missing day_summary rows no longer invalidate a range if indexed distinct-date checks prove that neither event nor goal facts exist on uncovered dates. Dirty-day and online queue guards remain unchanged; a missing populated or goal-only day still forces raw fallback. A missing single empty day returns exact zero. Within one adapter snapshot the reader (including collation metadata and range coverage) is reused; discarded on commit/rollback. Do not retain readers outside their snapshot. No additional persistent tables.

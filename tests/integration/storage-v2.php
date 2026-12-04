@@ -172,6 +172,15 @@ check(WPVS_Storage_Reports::canonical($partialReader->daily($allFrom,$allTo))===
 $rest=WPVS_Storage_Rollups::build_range($partial['next_from'],$allTo,7);
 check($rest['done']&&$rest['next_from']===null,'completed range');
 check(WPVS_Storage_Rollups::ready($allFrom,$allTo),'complete coverage includes empty day');
+check(WPVS_Storage_Rollups::ready('2026-11-25','2026-12-10'),'empty surrounding dates do not invalidate coverage');
+check(WPVS_Storage_Rollups::ready('2026-11-25','2026-11-25'),'unmaterialized empty day is covered implicitly');
+$empty=(new WPVS_Storage_Reports(true,true))->summary('2026-11-25','2026-11-25');
+check((int)$empty['views']===0&&(int)$empty['visitors']===0&&(int)$empty['sessions']===0,'implicit empty summary is zero');
+// A goal-only day without a materialized summary must still invalidate coverage.
+sql("UPDATE wp_wpvs_v2_goals SET local_day='2026-12-10' WHERE id=7");
+check(!WPVS_Storage_Rollups::ready('2026-11-25','2026-12-10'),'unprepared goal-only date blocks rollups');
+sql("UPDATE wp_wpvs_v2_goals SET local_day='2026-12-02' WHERE id=7");
+check(WPVS_Storage_Rollups::ready('2026-11-25','2026-12-10'),'coverage restored after fixture reset');
 WPVS_Storage_Rollups::build_day('2026-12-02');
 check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_day_summary")===3,'idempotent day rebuild');
 check((int)$wpdb->get_var("SELECT SUM(hits) FROM wp_wpvs_v2_day_goals")===7,'all goal hits');
@@ -530,6 +539,7 @@ check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_dirty_days')===0,'wor
 check(WPVS_Storage_Rollups::ready($from,$to),'direct daily coverage');
 $before=WPVS_Storage_Adapter::snapshot(function()use($from,$to){
     $reader=WPVS_Storage_Adapter::reader();
+    check($reader===WPVS_Storage_Adapter::reader(),'same reader and coverage cache within snapshot');
     $raw=new WPVS_Storage_Reports(true,false);
     foreach(array('daily','goals','traffic') as $method){
         check(WPVS_Storage_Reports::canonical($reader->$method($from,$to))===WPVS_Storage_Reports::canonical($raw->$method($from,$to)),'snapshot rollup parity '.$method);
@@ -554,6 +564,7 @@ check(get_option(WPVS_Storage_Worker::STATUS)['ok'],'worker status saved');
 $failed=false;try{WPVS_Storage_Adapter::snapshot(function(){throw new RuntimeException('test snapshot abort');});}catch(RuntimeException $e){$failed=true;}
 check($failed,'snapshot error propagates');
 check(WPVS_Storage_Adapter::snapshot(function(){return 7;})===7,'snapshot can reopen after rollback');
+check(WPVS_Storage_Adapter::reader()!==WPVS_Storage_Adapter::reader(),'no reader reuse outside snapshot');
 echo "OK: bounded direct worker, dirty-date invalidation, consistent snapshot, rollup fallback and rebuild\n";
 
 

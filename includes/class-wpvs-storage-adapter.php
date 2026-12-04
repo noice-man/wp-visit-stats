@@ -55,7 +55,13 @@ final class WPVS_Storage_Adapter {
         catch(Throwable $e) {error_log('WPVS compact lab: cleanup failed');return false;}
     }
     private static $read_snapshot=false;
-    public static function reader() {self::assert_ready();return new WPVS_Storage_Reports(true,self::$read_snapshot);}
+    private static $snapshot_reader=null;
+    public static function reader() {
+        self::assert_ready();
+        if (!self::$read_snapshot) {return new WPVS_Storage_Reports(true,false);}
+        if (self::$snapshot_reader===null) {self::$snapshot_reader=new WPVS_Storage_Reports(true,true);}
+        return self::$snapshot_reader;
+    }
     /** All dashboard report reads share a consistent InnoDB snapshot; marker checks
      * and prepared facts cannot observe different commits. Do not write WP options here. */
     public static function snapshot($fn) {
@@ -69,7 +75,7 @@ final class WPVS_Storage_Adapter {
             if ($wpdb->query('COMMIT')===false) {throw new RuntimeException('Cannot finish report snapshot');}
             return $value;
         } catch(Throwable $e) {$wpdb->query('ROLLBACK');throw $e;}
-        finally {self::$read_snapshot=false;}
+        finally {self::$snapshot_reader=null;self::$read_snapshot=false;}
     }
     public static function storage_tables() {
         if (!self::compact()) {return array(self::legacy('events'),self::legacy('goals'));}

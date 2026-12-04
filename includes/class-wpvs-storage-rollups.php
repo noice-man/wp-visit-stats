@@ -121,7 +121,18 @@ final class WPVS_Storage_Rollups {
             if ((int)self::scalar('SELECT EXISTS(SELECT 1 FROM '.self::table('dirty_days').' WHERE local_day BETWEEN %s AND %s)',array($from,$to))) {return false;}
         }
         $count=(int)self::scalar('SELECT COUNT(*) FROM '.self::table('day_summary').' WHERE local_day BETWEEN %s AND %s',array($from,$to));
-        return $count===$a->diff($b)->days+1;
+        if ($count===$a->diff($b)->days+1) {return true;}
+        // Unmaterialized dates with no facts contribute exactly zero. Do not
+        // discard all prepared days merely because the range starts before
+        // tracking began. Check BOTH kinds, including goal-only dates.
+        // Called inside the adapter read snapshot (or on a frozen copy).
+        $summary=self::table('day_summary');
+        foreach(array('events','goals') as $kind) {
+            $facts=self::table($kind);
+            $missing=self::scalar("SELECT EXISTS(SELECT 1 FROM (SELECT DISTINCT local_day FROM {$facts} WHERE local_day BETWEEN %s AND %s) d LEFT JOIN {$summary} r ON r.local_day=d.local_day WHERE r.local_day IS NULL)",array($from,$to));
+            if ((int)$missing) {return false;}
+        }
+        return true;
     }
     /** Bounded explicit date range, not a background task. Repeat with next_from. */
     public static function build_range($from,$to,$limit=7) {
