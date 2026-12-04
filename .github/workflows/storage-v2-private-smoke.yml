@@ -16,7 +16,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/performance/private-fixture.py "$RUNNER_TEMP/fixture.zip"
-      - run: python3 tests/performance/private-benchmark.py "$RUNNER_TEMP/fixture.zip" --engine ${{ matrix.engine }} --output "$RUNNER_TEMP/result.json"
+      - name: Create independent expected totals for synthetic fixture
+        run: |
+          cat > "$RUNNER_TEMP/reference.json" <<'JSON'
+          {"all_match":true,"source_counts":{"events":4,"goals":4},"period":["2026-12-01","2026-12-01"],"reports":{"period":{"metrics":{"views":4,"visitors":2,"sessions":4}},"goals_summary":{"metrics":{"hits":4,"visitors":2,"sessions":4}}}}
+          JSON
+      - run: python3 tests/performance/private-benchmark.py "$RUNNER_TEMP/fixture.zip" --engine ${{ matrix.engine }} --reference "$RUNNER_TEMP/reference.json" --output "$RUNNER_TEMP/result.json"
       - run: |
           python3 - "$RUNNER_TEMP/result.json" <<'PY'
           import json, sys
@@ -24,5 +29,6 @@ jobs:
           assert r["counts"] == {"events":4, "goals":4}
           assert r["full_row_verification"] and r["report_parity"]
           assert r["dataset"] == "private-export"
+          assert r["independent_reference_match"] is True
           print("OK: synthetic private runner, preserved source row IDs, all report parity")
           PY
