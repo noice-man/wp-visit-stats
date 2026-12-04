@@ -13,13 +13,13 @@ on:
       profile:
         description: 'Disposable schema profile'
         type: choice
-        options: [baseline, narrow]
-        default: narrow
+        options: [baseline, narrow, both]
+        default: both
       focus:
         description: 'Full reports or targeted goal comparison'
         type: choice
         options: [all, goals]
-        default: goals
+        default: all
 permissions:
   contents: read
 jobs:
@@ -29,14 +29,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - image: mysql:8.4
-            name: mysql84
-          - image: mariadb:10.11
-            name: mariadb1011
+        engine:
+          - {image: 'mysql:8.4', name: mysql84}
+          - {image: 'mariadb:10.11', name: mariadb1011}
+        profile: ${{ fromJSON(inputs.profile == 'baseline' && '["baseline"]' || inputs.profile == 'narrow' && '["narrow"]' || '["baseline","narrow"]') }}
     services:
       db:
-        image: ${{ matrix.image }}
+        image: ${{ matrix.engine.image }}
         env:
           MYSQL_ROOT_PASSWORD: wpvs-test
           MYSQL_DATABASE: wpvs
@@ -58,11 +57,11 @@ jobs:
       - run: php -l tests/performance/storage-v2.php
       - run: php tests/performance/storage-v2.php
         env:
-          WPVS_BENCH_SCALE: ${{ inputs.scale || '0.2' }}
-          WPVS_BENCH_PROFILE: ${{ inputs.profile || 'narrow' }}
-          WPVS_BENCH_FOCUS: ${{ inputs.focus || 'goals' }}
+          WPVS_BENCH_SCALE: ${{ inputs.scale || '1' }}
+          WPVS_BENCH_PROFILE: ${{ matrix.profile }}
+          WPVS_BENCH_FOCUS: ${{ inputs.focus || 'all' }}
           WPVS_BENCH_COPY_BATCH: '10000'
       - uses: actions/upload-artifact@v4
         with:
-          name: wpvs-benchmark-${{ matrix.name }}
+          name: wpvs-benchmark-${{ matrix.engine.name }}-${{ matrix.profile }}
           path: wpvs-benchmark-result.json

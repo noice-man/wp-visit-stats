@@ -10,10 +10,25 @@ final class WPVS_Storage_Reports {
     private $rollups=false;
     private $coverage=array();
     private $goal_strategy;
-    public function __construct($compact=true,$rollups=false,$goal_strategy='joined') {
-        if (!in_array($goal_strategy,array('split','joined','per_name'),true)) {throw new InvalidArgumentException('Unknown goal query strategy');}
+    private $is_maria=null;
+    public function __construct($compact=true,$rollups=false,$goal_strategy='auto') {
+        if (!in_array($goal_strategy,array('auto','split','joined','per_name'),true)) {throw new InvalidArgumentException('Unknown goal query strategy');}
         $this->compact=(bool)$compact;$this->rollups=$this->compact&&(bool)$rollups;
         $this->goal_strategy=$goal_strategy;
+    }
+    /** Auto per-name is restricted to snapshot/frozen callers and top-12.
+     * Adapter enables the rollup flag only inside a consistent read snapshot.
+     * Outside that scope, retain the joined aggregate and fewer round trips.
+     */
+    public function goal_strategy_for($limit=12) {
+        if (!$this->compact) {return 'joined';}
+        if ($this->goal_strategy!=='auto') {return $this->goal_strategy;}
+        if (!$this->rollups||(int)$limit>12) {return 'joined';}
+        if ($this->is_maria===null) {
+            $row=self::query('SELECT VERSION() version')[0];
+            $this->is_maria=stripos($row['version'],'MariaDB')!==false;
+        }
+        return $this->is_maria?'per_name':'joined';
     }
     private function ready($from,$to) {
         if (!$this->rollups) {return false;}
@@ -144,6 +159,7 @@ final class WPVS_Storage_Reports {
     public function goals($from,$to,$limit=12) {
         if ($this->compact&&class_exists('WPVS_Storage_Archive')) {WPVS_Storage_Archive::require_hot($from,$to);}
         $limit=max(1,min(300,(int)$limit));
+        $strategy=$this->goal_strategy_for($limit);
         $name=$this->column('goals','goal_name');
         if ($this->ready($from,$to)) {
             $rank=self::query('SELECT '.self::label($name).' goal_name,SUM(e.hits) hits FROM '.self::table('day_goals').' e JOIN '.self::table('names').' g ON g.id=e.name_id WHERE '.self::date_where()." GROUP BY {$name} ORDER BY hits DESC,goal_name LIMIT {$limit}",array($from,$to));
@@ -155,7 +171,7 @@ final class WPVS_Storage_Reports {
         $slots=implode(',',array_fill(0,count($names),'%s'));
         // Filter using only the compact name dictionary, before joining identity rows.
         $filter=$this->compact?"e.name_id IN (SELECT g.id FROM ".self::table('names')." g WHERE {$name} IN ({$slots}))":"{$name} IN ({$slots})";
-        if ($this->compact&&$this->goal_strategy==='per_name') {
+        if ($this->compact&&$strategy==='per_name') {
             // Resolve all byte-distinct dictionary names in each ranked collation
             // group. Count exact effective keys, not pair IDs or daily uniques.
             $out=array();$dict=self::table('names');$facts=self::table('goals');
@@ -176,7 +192,7 @@ final class WPVS_Storage_Reports {
             }
             return $out;
         }
-        if ($this->compact&&$this->goal_strategy==='split') {
+        if ($this->compact&&$strategy==='split') {
             // Numeric preaggregation shrinks the two distinct sets before resolving
             // aliases. Final grouping uses the original column collation, not name_id.
             $facts=self::table('goals');$dict=self::table('names');$args=array_merge(array($from,$to),$names);

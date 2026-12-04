@@ -142,7 +142,7 @@ foreach(array(array('2026-12-01','2026-12-02'),array('2026-12-02','2026-12-02'),
 foreach(array(array('2026-12-01','2026-12-02'),array('2026-12-02','2026-12-02'),array('2026-12-03','2026-12-03')) as $r){
     foreach(array(1,12,300) as $limit){
         $expected=WPVS_Storage_Reports::canonical((new WPVS_Storage_Reports(false))->goals($r[0],$r[1],$limit));
-        foreach(array('split','joined','per_name') as $strategy){
+        foreach(array('auto','split','joined','per_name') as $strategy){
             check(WPVS_Storage_Reports::canonical((new WPVS_Storage_Reports(true,false,$strategy))->goals($r[0],$r[1],$limit))===$expected,'goal strategy aliases, rank limit and empty-range parity '.$strategy);
         }
     }
@@ -185,12 +185,16 @@ foreach(array(array($allFrom,$allTo),array('2026-12-02','2026-12-02'),array('202
 }
 // Explicit regression: unique visitor/session keys overlap across days; summing
 // daily uniques would yield 4 instead of 3. Empty-day summary must be exact zero.
-foreach(array('split','joined','per_name') as $strategy){
+foreach(array('auto','split','joined','per_name') as $strategy){
     $reader=new WPVS_Storage_Reports(true,true,$strategy);
     $expected=WPVS_Storage_Reports::canonical((new WPVS_Storage_Reports(false))->goals($allFrom,$allTo));
     check(WPVS_Storage_Reports::canonical($reader->goals($allFrom,$allTo))===$expected,'prepared goal rank strategy '.$strategy);
 }
 $prepared=new WPVS_Storage_Reports(true,true);
+$isMaria=stripos((string)$wpdb->get_var('SELECT VERSION()'),'MariaDB')!==false;
+check($prepared->goal_strategy_for(12)===($isMaria?'per_name':'joined'),'automatic goal strategy matches database engine');
+check($prepared->goal_strategy_for(300)==='joined','wide goal reports use bounded query count');
+check((new WPVS_Storage_Reports(true,false))->goal_strategy_for(12)==='joined','outside consistent snapshot uses joined');
 $sum=$prepared->summary($allFrom,$allTo);
 check((int)$sum['views']===7&&(int)$sum['visitors']===3&&(int)$sum['sessions']===3,'range uniques are not daily sums');
 $sum=$prepared->summary('2026-12-03','2026-12-03');
