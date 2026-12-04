@@ -110,6 +110,23 @@ try{
     check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_identity_links')===0,'no spurious legacy links');
     echo "OK: bounded injected lock retries, 6 concurrent writers, exact event payloads, duplicate suppression\n";
     echo json_encode(array_merge($total,array('workers'=>$workers,'requests'=>4*$workers*$n,'elapsed_seconds'=>round(microtime(true)-$start,3))),JSON_THROW_ON_ERROR)."\n";
+
+    // Exhaust a new dictionary ID on a disposable DB, including non-strict mode
+    // (WordPress may remove strict SQL modes). No fact may be silently remapped.
+    $beforeFacts=(int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_events');
+    $mode=$wpdb->get_var('SELECT @@SESSION.sql_mode');
+    sql("SET SESSION sql_mode=''");
+    sql('ALTER TABLE wp_wpvs_v2_pages AUTO_INCREMENT=4294967295');
+    $edge=payload('events',7,999,false);$edge['path']='/capacity-edge/';
+    check(WPVS_Storage_Writer::insert('events',$edge,true)===1,'last unsigned int dictionary ID');
+    check((string)$wpdb->get_var("SELECT id FROM wp_wpvs_v2_pages WHERE path='/capacity-edge/'")==='4294967295','exact capacity boundary');
+    $over=payload('events',8,999,false);$over['path']='/capacity-overflow/';
+    $failed=false;try{WPVS_Storage_Writer::insert('events',$over,true);}catch(RuntimeException $e){$failed=true;}
+    check($failed,'dictionary ID exhaustion fails closed');
+    check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_events')===$beforeFacts+1,'no event after overflow');
+    check((int)$wpdb->get_var("SELECT COUNT(*) FROM wp_wpvs_v2_pages WHERE path='/capacity-overflow/'")===0,'no overflow dictionary row');
+    sql($wpdb->prepare('SET SESSION sql_mode=%s',$mode));
+    echo "OK: narrow ID capacity boundary and fail-closed overflow without strict SQL mode\n";
 }finally{
     foreach($procs as $item){proc_terminate($item[0]);proc_close($item[0]);}
     foreach(glob($dir.'/*') as $f){unlink($f);}rmdir($dir);

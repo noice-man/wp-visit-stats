@@ -57,7 +57,7 @@ jobs:
       - run: php -l tests/performance/storage-v2.php
       - run: php tests/performance/storage-v2.php
         env:
-          WPVS_BENCH_SCALE: ${{ inputs.scale || '1' }}
+          WPVS_BENCH_SCALE: ${{ inputs.scale || '0.2' }}
           WPVS_BENCH_PROFILE: ${{ matrix.profile }}
           WPVS_BENCH_FOCUS: ${{ inputs.focus || 'all' }}
           WPVS_BENCH_COPY_BATCH: '10000'

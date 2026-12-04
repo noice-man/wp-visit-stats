@@ -90,25 +90,7 @@ function mib($sizes){return round((array_sum(array_column($sizes,'data_bytes'))+
 // Do not alter live installations; narrow only dictionary IDs and references.
 $profile=getenv('WPVS_BENCH_PROFILE')?:'baseline';
 check(in_array($profile,array('baseline','narrow'),true),'unknown benchmark schema profile');
-function narrow_schema(){
-    global $wpdb;
-    check(strpos((string)$wpdb->get_var('SELECT @@SESSION.sql_mode'),'STRICT_')!==false,'strict SQL mode required for narrowed IDs');
-    foreach(array('visitors','sessions','pages','sources','agents','names') as $name){
-        $table='wp_wpvs_v2_'.$name;
-        check((int)$wpdb->get_var("SELECT COUNT(*) FROM {$table}")===0,'narrow only empty dictionaries');
-        sql("ALTER TABLE {$table} MODIFY id INT UNSIGNED NOT NULL AUTO_INCREMENT");
-        if(in_array($name,array('visitors','sessions'),true)){
-            // Lookup remains indexed by full legacy hash; portable remains in data.
-            sql("ALTER TABLE {$table} DROP INDEX hash_portable, ADD KEY hash_portable (hash)");
-        }
-    }
-    foreach(array('events'=>array('visitor_id','session_id','page_id','source_id','agent_id'),'goals'=>array('visitor_id','session_id','page_id','name_id')) as $name=>$cols){
-        $table='wp_wpvs_v2_'.$name;
-        check((int)$wpdb->get_var("SELECT COUNT(*) FROM {$table}")===0,'narrow only empty facts');
-        $mods=array_map(fn($col)=>"MODIFY {$col} INT UNSIGNED NOT NULL",$cols);
-        sql("ALTER TABLE {$table} ".implode(',',$mods));
-    }
-}
+define('WPVS_STORAGE_LAB_WIDE_IDS',$profile==='baseline');
 function index_sizes($tables){
     global $wpdb;
     $page=(int)$wpdb->get_var('SELECT @@innodb_page_size');
@@ -153,7 +135,6 @@ if($file){
 $load=round(microtime(true)-$start,2);echo "Loaded ".json_encode($counts)." in {$load}s\n";
 $legacy=bytes(array('wp_wpvs_events','wp_wpvs_goals'));
 $start=microtime(true);WPVS_Storage_V2::init();
-if($profile==='narrow'){narrow_schema();}
 $batchLimit=(int)(getenv('WPVS_BENCH_COPY_BATCH')?:'10000');
 check($batchLimit>=100&&$batchLimit<=10000,'copy batch 100..10000');
 $copyStats=array();
@@ -182,9 +163,7 @@ $from=$range['first_day'];$to=$range['last_day'];check($from&&$to,'nonempty peri
 $span=(new DateTimeImmutable($from))->diff(new DateTimeImmutable($to))->days;check($span<=730,'benchmark range exceeds 731 days');
 $start=microtime(true);$next=$from;
 WPVS_Storage_Rollups::install();
-if($profile==='narrow'){
-    foreach(array('day_goals'=>'name_id','day_sources'=>'source_id','day_agents'=>'agent_id') as $name=>$key){sql("ALTER TABLE wp_wpvs_v2_{$name} MODIFY {$key} INT UNSIGNED NOT NULL");}
-}
+
 do{$r=WPVS_Storage_Rollups::build_range($next,$to,31);$next=$r['next_from'];}while(!$r['done']);
 $roll=round(microtime(true)-$start,2);
 $rollups=bytes(array_map(function($k){return 'wp_wpvs_v2_'.$k;},array_keys(WPVS_Storage_Rollups::schema())));

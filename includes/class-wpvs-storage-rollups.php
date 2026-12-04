@@ -10,7 +10,7 @@ final class WPVS_Storage_Rollups {
     const VERSION='1';
     public static function table($suffix) {
         global $wpdb;
-        if (!in_array($suffix,array('day_summary','day_sessions','day_goals','day_sources','day_agents','events','goals','visitors','sessions','change_queue','dirty_days'),true)) {throw new InvalidArgumentException('Invalid rollup table');}
+        if (!in_array($suffix,array('day_summary','day_sessions','day_goals','day_sources','day_agents','events','goals','visitors','sessions','names','sources','agents','change_queue','dirty_days'),true)) {throw new InvalidArgumentException('Invalid rollup table');}
         return $wpdb->prefix.'wpvs_v2_'.$suffix;
     }
     private static function query($sql,$args=array()) {
@@ -41,7 +41,8 @@ final class WPVS_Storage_Rollups {
             if (empty($state['tables'][$kind]['done'])) {throw new RuntimeException('Complete the frozen-copy migration and verification first.');}
         }
     }
-    public static function schema() {
+    public static function schema($dict_id='BIGINT UNSIGNED') {
+        if (!in_array($dict_id,array('INT UNSIGNED','BIGINT UNSIGNED'),true)) {throw new InvalidArgumentException('Invalid dictionary ID type');}
         $summary=self::table('day_summary');$sessions=self::table('day_sessions');
         $out=array(
             'day_summary'=>"CREATE TABLE IF NOT EXISTS {$summary} (local_day DATE NOT NULL,views BIGINT UNSIGNED NOT NULL,visitors BIGINT UNSIGNED NOT NULL,sessions BIGINT UNSIGNED NOT NULL,PRIMARY KEY(local_day)) ENGINE=InnoDB",
@@ -49,7 +50,7 @@ final class WPVS_Storage_Rollups {
         );
         foreach(array('day_goals'=>'name_id','day_sources'=>'source_id','day_agents'=>'agent_id') as $name=>$key) {
             $t=self::table($name);
-            $out[$name]="CREATE TABLE IF NOT EXISTS {$t} (local_day DATE NOT NULL,{$key} BIGINT UNSIGNED NOT NULL,hits BIGINT UNSIGNED NOT NULL,PRIMARY KEY(local_day,{$key})) ENGINE=InnoDB";
+            $out[$name]="CREATE TABLE IF NOT EXISTS {$t} (local_day DATE NOT NULL,{$key} {$dict_id} NOT NULL,hits BIGINT UNSIGNED NOT NULL,PRIMARY KEY(local_day,{$key})) ENGINE=InnoDB";
         }
         return $out;
     }
@@ -57,7 +58,16 @@ final class WPVS_Storage_Rollups {
         self::assert_copy($online,$direct);
         $version=get_option(self::OPTION,false);
         if ($version!==false && $version!==self::VERSION) {throw new RuntimeException('Unsupported rollup version');}
-        foreach(self::schema() as $ddl) {self::query($ddl);}
+        // Match physical dictionary type rather than a mutable config constant.
+        // Old wide stores must not be narrowed implicitly.
+        $dict_id='BIGINT UNSIGNED';$types=array();
+        foreach(array('names','sources','agents') as $name) {
+            $type=self::scalar("SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s AND COLUMN_NAME='id'",array(self::table($name)));
+            if (!in_array($type,array('int','bigint'),true)) {throw new RuntimeException('Unexpected dictionary schema');}
+            $types[]=$type;
+        }
+        if (!in_array('bigint',$types,true)) {$dict_id='INT UNSIGNED';}
+        foreach(self::schema($dict_id) as $ddl) {self::query($ddl);}
         if ($version!==self::VERSION) {update_option(self::OPTION,self::VERSION,false);}
     }
     private static function date($date) {

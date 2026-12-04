@@ -36,6 +36,9 @@ switch($stage){
         }
         expect(WPVS_Storage_Cutover::activate(true)['phase']==='compact','cutover');
         expect(WPVS_Storage_Adapter::compact(),'compact selected');
+        global $wpdb;
+        expect($wpdb->get_var("SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='{$wpdb->prefix}wpvs_v2_visitors' AND COLUMN_NAME='id'")==='int','new actual runtime narrow dictionary');
+        expect($wpdb->get_var("SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='{$wpdb->prefix}wpvs_v2_events' AND COLUMN_NAME='id'")==='bigint','original fact ID stays wide');
         expect(wp_next_scheduled(WPVS_Storage_Worker::HOOK)!==false,'WP-Cron registered');
         break;
     case 'compact':
