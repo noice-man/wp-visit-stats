@@ -44,3 +44,7 @@ jobs:
       - name: Reset dedicated CI database for concurrent writers
         run: php -r '$c=new mysqli("127.0.0.1","root","wpvs-test","",3306); $c->query("DROP DATABASE wpvs"); $c->query("CREATE DATABASE wpvs");'
       - run: php tests/integration/storage-v2-concurrency.php
+      - name: Validate private runner syntax and CLI
+        run: |
+          python3 -m py_compile tests/performance/private-benchmark.py
+          python3 tests/performance/private-benchmark.py --help

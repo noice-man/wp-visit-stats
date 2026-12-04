@@ -36,6 +36,12 @@ require dirname(__DIR__).'/includes/wpr-updates-client.php';
 $main=dirname(__DIR__).'/wp-visit-stats.php';
 $current=get_file_data($main,array('version'=>'Version'))['version'];
 if (!$current) {throw new Exception('Plugin version missing');}
+// Test the SDK independently of the RC's deliberately disabled Update URI.
+$fixture=tempnam(sys_get_temp_dir(),'wpvs-sdk-');
+if ($fixture===false) {throw new Exception('SDK fixture unavailable');}
+register_shutdown_function(function()use($fixture){@unlink($fixture);});
+if (file_put_contents($fixture,"<?php\n/**\n * Version: ".$current."\n * Update URI: https://xn----ctbgf6biedka.xn--p1ai/plugins/wp-visit-stats/\n */\n")===false) {throw new Exception('SDK fixture write failed');}
+$main=$fixture;
 $next=$current.'.1';
 if(WPR_Updates_Client_V2::register($main,array('slug'=>'wp-visit-stats','server'=>'https://xn----ctbgf6biedka.xn--p1ai','telemetry'=>true))!==true){throw new Exception('SDK failed register');}
 $state=(object)array('response'=>array(),'no_update'=>array());

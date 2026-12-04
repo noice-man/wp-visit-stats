@@ -7,13 +7,20 @@ function add_option($k,$v,$unused='',$autoload=false){if(isset($GLOBALS['options
 function update_option($k,$v,$autoload=false){$GLOBALS['options'][$k]=$v;return true;}
 final class DB {
     public $prefix='wp_';public $last_error='';private $c;
-    function __construct(){$this->c=new mysqli('127.0.0.1','root','wpvs-test','wpvs',3306);$this->c->set_charset('utf8mb4');}
+    function __construct(){$this->c=new mysqli(getenv('WPVS_BENCH_DB_HOST')?:'127.0.0.1','root','wpvs-test','wpvs',3306);$this->c->set_charset('utf8mb4');}
     function query($s){$this->last_error='';try{$r=$this->c->query($s);return $r instanceof mysqli_result?$r:$this->c->affected_rows;}catch(Throwable $e){$this->last_error=$e->getMessage();return false;}}
     function get_results($s,$mode){$r=$this->query($s);return $r instanceof mysqli_result?$r->fetch_all(MYSQLI_ASSOC):null;}
     function get_row($s,$mode){$r=$this->query($s);return $r instanceof mysqli_result?$r->fetch_assoc():null;}
     function get_var($s){$r=$this->query($s);return $r instanceof mysqli_result?($r->fetch_row()[0]??null):null;}
     function prepare($s,...$values){if(count($values)===1&&is_array($values[0])){$values=$values[0];}$i=0;return preg_replace_callback('/%[sd]/',function($m)use(&$i,$values){$v=$values[$i++];return $m[0]==='%d'?(string)(int)$v:"'".$this->c->real_escape_string((string)$v)."'";},$s);}
     function esc_like($s){return addcslashes($s,'_%\\');}
+}
+// Private runs never emit SQL errors, row values or PHP stack traces.
+if (getenv('WPVS_BENCH_NDJSON')) {
+    ini_set('display_errors','0');ini_set('log_errors','0');
+    set_exception_handler(function(Throwable $e){
+        fwrite(STDERR,"Private benchmark failed; no record data or SQL error printed. Stage: ".($GLOBALS['private_stage']??'initialization')."\n");exit(1);
+    });
 }
 $wpdb=new DB();
 require dirname(__DIR__,2).'/includes/class-wpvs-core.php';
@@ -48,15 +55,16 @@ $fields=array('events'=>array_merge($common,array('ref_domain','utm_source','utm
 function batch($kind,$rows){
     global $fields;
     if(!$rows)return;
-    $tuples=array();
+    $tuples=array();$columns=$fields[$kind];
+    if (getenv('WPVS_BENCH_NDJSON')) {array_unshift($columns,'id');}
     foreach($rows as $row){
-        $a=array();foreach($fields[$kind] as $k){
+        $a=array();foreach($columns as $k){
             if(!array_key_exists($k,$row))throw new RuntimeException('Missing source field '.$k);
             $a[]=literal($row[$k]);
         }
         $tuples[]='('.implode(',',$a).')';
     }
-    sql('INSERT INTO wp_wpvs_'.$kind.' ('.implode(',',$fields[$kind]).') VALUES '.implode(',',$tuples));
+    sql('INSERT INTO wp_wpvs_'.$kind.' ('.implode(',',$columns).') VALUES '.implode(',',$tuples));
 }
 function synthetic($kind,$i,$scale){
     // Deterministic skewed traffic; no real user identifiers or URL paths.
@@ -110,6 +118,7 @@ $mode=$file?'private-export':'synthetic';
 $counts=array('events'=>0,'goals'=>0);$start=microtime(true);
 if($file){
     // Use locally extracted NDJSON; never print identifiers, paths or source records.
+    $GLOBALS['private_stage']='load';
     $h=fopen($file,'rb');check(is_resource($h),'source readable');
     $header=json_decode(fgets($h),true,32,JSON_THROW_ON_ERROR);
     check(($header['format']??'')==='wp-visit-stats-ndjson'&&($header['schema']??0)===1,'transfer format');
@@ -118,7 +127,10 @@ if($file){
         $rec=json_decode($line,true,32,JSON_THROW_ON_ERROR);
         $kind=($rec['type']??'')==='event'?'events':(($rec['type']??'')==='goal'?'goals':'');
         check($kind!==''&&is_array($rec['data']??null),'unknown record in export');
-        $pending[$kind][]=$rec['data'];$counts[$kind]++;
+        $id=(string)($rec['source_row_id']??'');
+        check(preg_match('/^[1-9][0-9]{0,19}$/D',$id)===1&&(strlen($id)<20||strcmp($id,'18446744073709551615')<=0),'invalid source ID');
+        $row=$rec['data'];$row['id']=$id;
+        $pending[$kind][]=$row;$counts[$kind]++;
         if(count($pending[$kind])>=500){batch($kind,$pending[$kind]);$pending[$kind]=array();}
     }
     fclose($h);foreach($pending as $kind=>$rows)batch($kind,$rows);
@@ -134,6 +146,7 @@ if($file){
 }
 $load=round(microtime(true)-$start,2);echo "Loaded ".json_encode($counts)." in {$load}s\n";
 $legacy=bytes(array('wp_wpvs_events','wp_wpvs_goals'));
+$GLOBALS['private_stage']='migration';
 $start=microtime(true);WPVS_Storage_V2::init();
 $batchLimit=(int)(getenv('WPVS_BENCH_COPY_BATCH')?:'10000');
 check($batchLimit>=100&&$batchLimit<=10000,'copy batch 100..10000');
@@ -157,6 +170,7 @@ foreach(array_keys($counts) as $kind){
     check((int)$wpdb->get_var('SELECT COUNT(*) FROM wp_wpvs_v2_'.$kind)===$counts[$kind],'full row count');
 }
 $verify=round(microtime(true)-$start,2);
+$GLOBALS['private_stage']='reports';
 $compact=bytes(array_map(function($k){return 'wp_wpvs_v2_'.$k;},array_keys(WPVS_Storage_V2::schema())));
 $range=$wpdb->get_row('SELECT MIN(local_day) first_day,MAX(local_day) last_day FROM (SELECT local_day FROM wp_wpvs_events UNION ALL SELECT local_day FROM wp_wpvs_goals) d',ARRAY_A);
 $from=$range['first_day'];$to=$range['last_day'];check($from&&$to,'nonempty period');
